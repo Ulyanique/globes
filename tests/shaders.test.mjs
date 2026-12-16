@@ -57,6 +57,12 @@ describe('WGSL shader generation', () => {
           }
         }
       }
+
+      const { foodWGSL } = await load('/src/fish/foodWGSL.ts');
+      const food = foodWGSL();
+      assertBalancedBraces(food, 'food');
+      assert.ok(!/\bundefined\b|\bNaN\b/.test(food), 'food must not contain undefined or NaN');
+      assert.ok(food.includes('fn food_trace(') && food.includes('fn food_shade('));
     });
   });
 });

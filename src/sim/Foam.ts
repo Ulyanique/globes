@@ -23,6 +23,7 @@
 
 import commonWGSL from './shaders/common.wgsl?raw';
 import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
+import { applyCsvParams, parseNonNegParam } from './query';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import foamWGSL from './shaders/foam.wgsl?raw';
 
@@ -121,21 +122,12 @@ export class Foam {
   ) {
     this.m = gravity / 9.81;
     const q = new URLSearchParams(location.search);
-    const tune = q.get('foamk')?.split(',') ?? [];
-    tune.forEach((v, i) => {
-      if (v !== '' && Number.isFinite(Number(v)) && i < this.knobs.length) this.knobs[i] = Number(v);
-    });
+    applyCsvParams(this.knobs, q.get('foamk'));
     const share = (h / this.m) ** 3 / particlesPerCell / DESIGN_VOLUME;
     this.share = share;
-    const num = (key: string, fallback: number, max = Infinity) => {
-      const raw = q.get(key);
-      if (raw === null || raw === '') return fallback;
-      const v = Number(raw);
-      return Number.isFinite(v) ? Math.min(max, Math.max(0, v)) : fallback;
-    };
-    this.foamRate = num('foamrate', FOAM_RATE) * share;
-    this.bubbleRate = num('bubblerate', BUBBLE_RATE) * share;
-    this.boilChance = num('boilrate', BOIL_CHANCE, 1);
+    this.foamRate = parseNonNegParam(q, 'foamrate', FOAM_RATE) * share;
+    this.bubbleRate = parseNonNegParam(q, 'bubblerate', BUBBLE_RATE) * share;
+    this.boilChance = parseNonNegParam(q, 'boilrate', BOIL_CHANCE, 1);
     this.binN = Math.ceil((2 * radius) / (BIN * this.m));
     this.boilN = Math.ceil((2 * radius) / (BOIL_CELL * this.m));
     const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;

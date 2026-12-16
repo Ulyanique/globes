@@ -18,6 +18,7 @@ import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import splashWGSL from './shaders/splash.wgsl?raw';
 import { FOAM_QUEUE } from './Foam';
+import { applyCsvParams, parseCsvParams } from './query';
 
 /** The pools' room (each has two halves: this frame's and the next's). */
 const BUBBLE_CAP = 1 << 13;
@@ -94,18 +95,12 @@ export class Splash {
     share: number,
   ) {
     const q = new URLSearchParams(location.search);
-    const scale = (q.get('splash') ?? '').split(',').map((v) => {
-      const n = Number(v);
-      return v === '' || !Number.isFinite(n) ? 1 : Math.max(0, n);
-    });
+    const scale = parseCsvParams(q.get('splash'), 2, 0);
     this.bubbleRate = BUBBLE_RATE * share * (scale[0] ?? 1);
     this.sprayRate = SPRAY_RATE * share * (scale[1] ?? 1);
-    const tune = q.get('drops')?.split(',') ?? [];
-    tune.forEach((v, i) => {
-      if (v === '' || !Number.isFinite(Number(v))) return;
-      if (i < 3) this.wetK[i] = Number(v);
-      else if (i < 6) this.dropK[i - 3] = Number(v);
-    });
+    const dropsRaw = q.get('drops');
+    applyCsvParams(this.wetK, dropsRaw, 0, 0, 3);
+    applyCsvParams(this.dropK, dropsRaw, 0, 3, 3);
     const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     const make = (label: string, size: number) => device.createBuffer({ label, size: Math.max(16, size), usage: STORAGE });
     this.ctrl = make('splash counts', CTRL_WORDS * 4);
