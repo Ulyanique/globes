@@ -194,4 +194,127 @@ describe('FluidSim extracted helpers', () => {
       globalThis.GPUBufferUsage = prevUsage;
     }
   });
+
+  it('createSimBuffers sizes affine buffers and staging slots correctly', async () => {
+    const prevUsage = globalThis.GPUBufferUsage;
+    globalThis.GPUBufferUsage = { STORAGE: 128, COPY_DST: 8, COPY_SRC: 4, MAP_READ: 1 };
+    try {
+      await withVite(async (load) => {
+        const { createSimBuffers, READBACK_SIZE } = await load('/src/sim/fluid/buffers.ts');
+        const makeDevice = () => {
+          const created = new Map();
+          const uploads = [];
+          return {
+            created,
+            uploads,
+            createBuffer: (desc) => {
+              created.set(desc.label, desc);
+              return desc;
+            },
+            queue: { writeBuffer: (buf, _off, data) => uploads.push([buf.label, data.byteLength]) },
+          };
+        };
+        const plan = { columns: new Uint32Array(4), count: 2, sand: new Float32Array(16), motes: new Float32Array(12) };
+        const baseLayout = {
+          capacity: 100,
+          n: 16,
+          faceCount: 17 ** 3,
+          cellCount: 16 ** 3,
+          renderN: 32,
+          sandN: 4,
+          causticN: 8,
+          lightN: 4,
+          moteN: 4,
+          moteCount: 3,
+          affineStrength: 0,
+          particlesPerCell: 8,
+          pressureTiles: 8,
+        };
+
+        const d0 = makeDevice();
+        const r0 = createSimBuffers(d0, baseLayout, plan);
+        assert.equal(r0.buffers.affine.size, 16);
+        assert.equal(r0.buffers.affine2.size, 16);
+        assert.equal(r0.staging.length, 3);
+        assert.equal(r0.staging[0].buffer.size, READBACK_SIZE);
+        assert.deepEqual(d0.uploads, [['motes', 48], ['sand thickness', 64]]);
+
+        const d1 = makeDevice();
+        const r1 = createSimBuffers(d1, { ...baseLayout, affineStrength: 0.5 }, plan);
+        assert.equal(r1.buffers.affine.size, 100 * 48);
+        assert.equal(r1.buffers.affine2.size, 100 * 48);
+      });
+    } finally {
+      globalThis.GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('readFluidDebugStats computes divergence, cell classes, and wall-band fraction', async () => {
+    const prevUsage = globalThis.GPUBufferUsage;
+    const prevMap = globalThis.GPUMapMode;
+    globalThis.GPUBufferUsage = { MAP_READ: 1, COPY_DST: 8 };
+    globalThis.GPUMapMode = { READ: 1 };
+    try {
+      await withVite(async (load) => {
+        const { readFluidDebugStats } = await load('/src/sim/fluid/debug.ts');
+        const n = 2, s = 3, F = s ** 3, C = n ** 3;
+        const counts = new Uint32Array(C);
+        const types = new Uint32Array(C);
+        const vel = new Float32Array(3 * F);
+        const fw = new Float32Array(3 * F);
+        const pos = new Float32Array([0.1, 0.2, 0.0, 0.99, 0.0, 0.0]);
+        counts[0] = 4; types[0] = 1; // interior cell (all weights = 1)
+        counts[1] = 2; types[1] = 1; // cut cell (one face weight = 0.5)
+        fw.fill(1);
+        const fi = (i, j, k) => i + s * (j + s * k);
+        fw[fi(2, 0, 0)] = 0.5;
+        vel[fi(1, 0, 0)] = 2; // div(cell 0) = +2, div(cell 1) = -2
+
+        const buffers = {
+          cellCount: { data: counts.buffer },
+          cellType: { data: types.buffer },
+          velNew: { data: vel.buffer },
+          faceW: { data: fw.buffer },
+          pos: { data: pos.buffer },
+        };
+        const device = {
+          createBuffer: () => {
+            let copied = null;
+            return {
+              setCopied: (buf) => { copied = buf; },
+              mapAsync: async () => {},
+              getMappedRange: () => copied.data,
+              unmap() {},
+              destroy() {},
+            };
+          },
+          createCommandEncoder: () => ({
+            copyBufferToBuffer: (src, _so, dst) => dst.setCopied(src),
+            finish: () => ({}),
+          }),
+          queue: { submit() {} },
+        };
+
+        const stats = await readFluidDebugStats({
+          device, buffers, cur: 0, n, s, faceCount: F, cellCount: C,
+          particleCount: 2, radius: 1, h: 0.1, lastSubsteps: 3, maxSpeed: 4.5,
+        });
+        assert.equal(stats.particles, 2);
+        assert.equal(stats.fluidCells, 2);
+        assert.equal(stats.interiorCells, 1);
+        assert.equal(stats.interiorMeanCount, 4);
+        assert.equal(stats.cutCells, 1);
+        assert.equal(stats.cutMeanCount, 2);
+        assert.equal(stats.maxCount, 4);
+        assert.equal(stats.divRms, 2);
+        assert.equal(stats.divMax, 2);
+        assert.equal(stats.wallBandFraction, 0.5);
+        assert.equal(stats.substeps, 3);
+        assert.equal(stats.maxSpeed, 4.5);
+      });
+    } finally {
+      globalThis.GPUBufferUsage = prevUsage;
+      globalThis.GPUMapMode = prevMap;
+    }
+  });
 });

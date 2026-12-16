@@ -15,7 +15,9 @@ import { Splash } from './Splash';
 import { hasRayTracing } from '../rt/rt';
 import { RtScene } from '../rt/RtScene';
 import { BLUR_RUN } from './fluid/blur';
-import { createSimKernels, particleBuffers, type Kernel } from './fluid/kernels';
+import { createSimBuffers, READBACK_RT, READBACK_SIZE, type StagingSlot } from './fluid/buffers';
+import { readFluidDebugStats } from './fluid/debug';
+import { createSimKernels, type Kernel } from './fluid/kernels';
 import {
   PARAMS_SIZE,
   PARTICLE_FLOATS,
@@ -27,17 +29,13 @@ import {
   type Vec3,
 } from './fluid/params';
 import { GpuProfiler } from './fluid/profiler';
-import { computeSeedPlan, fillHeight, seedSubdivisions, type SeedDomain, type SeedPlan } from './fluid/seed';
+import { computeSeedPlan, fillHeight, type SeedDomain, type SeedPlan } from './fluid/seed';
 
 export { fillHeight, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 };
 
 type Dispatch = [number, number, number];
 const IDENTITY: Rotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
-/** Readback: stats (16 B), probe samples, water centroid (16 B), the ray tracing regions' counts
- *  (16 B). */
-const READBACK_RT = 16 + PROBES * 32 + 16;
-const READBACK_SIZE = READBACK_RT + 16;
 /** The pressure solve's tiles' y and z (common.wgsl: PRESSURE_TILE_Y, PRESSURE_TILE_Z). */
 const PRESSURE_TILE = [8, 4];
 /** The particles are sorted again once the fastest may have gone this many cells. */
@@ -161,8 +159,8 @@ export class FluidSim {
   private buffers: Record<string, GPUBuffer> = {};
   private kernels: Record<string, Kernel> = {};
   private emptyShadeTex: GPUTexture | null = null;
-  private staging: { buffer: GPUBuffer; busy: boolean; time: number }[] = [];
-  private pendingReadback: { buffer: GPUBuffer; busy: boolean; time: number } | null = null;
+  private staging: StagingSlot[] = [];
+  private pendingReadback: StagingSlot | null = null;
   private prevDt = 0;
   private frameIndex = 0;
   private time = 0;
@@ -633,64 +631,20 @@ export class FluidSim {
 
   /** Dev diagnostics: reads solver state back and summarises density and divergence. */
   async debugStats(): Promise<Record<string, number | string>> {
-    const d = this.device;
-    const read = async (buf: GPUBuffer, size: number): Promise<ArrayBuffer> => {
-      const st = d.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-      const enc = d.createCommandEncoder();
-      enc.copyBufferToBuffer(buf, 0, st, 0, size);
-      d.queue.submit([enc.finish()]);
-      await st.mapAsync(GPUMapMode.READ);
-      const out = st.getMappedRange().slice(0);
-      st.unmap();
-      st.destroy();
-      return out;
-    };
-    const { n, s, faceCount: F, cellCount: C } = this;
-    const b = this.buffers;
-    const counts = new Uint32Array(await read(b.cellCount, C * 4));
-    const types = new Uint32Array(await read(b.cellType, C * 4));
-    const vel = new Float32Array(await read(b.velNew, 3 * F * 4));
-    const fw = new Float32Array(await read(b.faceW, 3 * F * 4));
-    const pos = new Float32Array(await read(particleBuffers(b, this.cur).pos, this.particleCount * PARTICLE_FLOATS * 4));
-    const fi = (i: number, j: number, k: number) => i + s * (j + s * k);
-    let fluid = 0, interior = 0, interiorParticles = 0, cut = 0, cutParticles = 0, maxCount = 0;
-    let divSq = 0, divMax = 0;
-    for (let k = 0; k < n; k++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-      const c = i + n * (j + n * k);
-      if (types[c] !== 1) continue;
-      fluid++;
-      const w = [fw[fi(i, j, k)], fw[fi(i + 1, j, k)], fw[F + fi(i, j, k)], fw[F + fi(i, j + 1, k)], fw[2 * F + fi(i, j, k)], fw[2 * F + fi(i, j, k + 1)]];
-      const u = [vel[fi(i, j, k)], vel[fi(i + 1, j, k)], vel[F + fi(i, j, k)], vel[F + fi(i, j + 1, k)], vel[2 * F + fi(i, j, k)], vel[2 * F + fi(i, j, k + 1)]];
-      const div = w[1] * u[1] - w[0] * u[0] + w[3] * u[3] - w[2] * u[2] + w[5] * u[5] - w[4] * u[4];
-      divSq += div * div;
-      divMax = Math.max(divMax, Math.abs(div));
-      maxCount = Math.max(maxCount, counts[c]);
-      if (w.every((x) => x >= 1)) { interior++; interiorParticles += counts[c]; } else { cut++; cutParticles += counts[c]; }
-    }
-    let wallBand = 0, minY = 1e9, maxY = -1e9, ySum = 0;
-    const band = this.radius - 0.75 * this.h;
-    for (let p = 0; p < this.particleCount; p++) {
-      const x = pos[PARTICLE_FLOATS * p], y = pos[PARTICLE_FLOATS * p + 1], z = pos[PARTICLE_FLOATS * p + 2];
-      if (Math.hypot(x, y, z) > band) wallBand++;
-      minY = Math.min(minY, y); maxY = Math.max(maxY, y); ySum += y;
-    }
-    return {
-      particles: this.particleCount,
-      fluidCells: fluid,
-      interiorCells: interior,
-      interiorMeanCount: +(interiorParticles / Math.max(1, interior)).toFixed(3),
-      cutCells: cut,
-      cutMeanCount: +(cutParticles / Math.max(1, cut)).toFixed(3),
-      maxCount,
-      divRms: +Math.sqrt(divSq / Math.max(1, fluid)).toExponential(3),
-      divMax: +divMax.toExponential(3),
-      wallBandFraction: +(wallBand / this.particleCount).toFixed(4),
-      meanY: +(ySum / this.particleCount).toFixed(4),
-      minY: +minY.toFixed(4),
-      maxY: +maxY.toFixed(4),
-      substeps: this.lastSubsteps,
-      maxSpeed: +this.maxSpeed.toFixed(3),
-    };
+    return readFluidDebugStats({
+      device: this.device,
+      buffers: this.buffers,
+      cur: this.cur,
+      n: this.n,
+      s: this.s,
+      faceCount: this.faceCount,
+      cellCount: this.cellCount,
+      particleCount: this.particleCount,
+      radius: this.radius,
+      h: this.h,
+      lastSubsteps: this.lastSubsteps,
+      maxSpeed: this.maxSpeed,
+    });
   }
 
   // ---------------------------------------------------------------- setup
@@ -725,78 +679,27 @@ export class FluidSim {
   }
 
   private createBuffers(plan: SeedPlan): void {
-    const d = this.device;
-    const P = this.capacity;
-    const F3 = 3 * this.faceCount;
-    const C = this.cellCount;
-    const M3 = this.renderN ** 3;
-    const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const make = (label: string, size: number, usage = STORAGE) =>
-      d.createBuffer({ label, size: Math.max(16, size), usage });
-
-    // (The affine velocities only where the particles carry them.)
-    const affine = this.cfg.affineStrength > 0 ? P * 48 : 16;
-    const blocks = Math.ceil(this.n / SORT_BLOCK) ** 3;
-    const pressureTiles = this.redBlackGroups().reduce((a, b) => a * b, 1);
-    const sub = seedSubdivisions(this.cfg.particlesPerCell);
-    this.buffers = {
-      pos: make('particle pos', P * PARTICLE_FLOATS * 4),
-      vel: make('particle vel', P * PARTICLE_FLOATS * 4),
-      affine: make('particle affine', affine),
-      pos2: make('particle pos (sorted)', P * PARTICLE_FLOATS * 4),
-      vel2: make('particle vel (sorted)', P * PARTICLE_FLOATS * 4),
-      affine2: make('particle affine (sorted)', affine),
-      sortSlot: make('particle sort slots', P * 8),
-      blockCount: make('sort block counts', blocks * 4),
-      // (Then the scan's workgroups' totals: sort.wgsl.)
-      blockStart: make('sort block starts', (blocks + 1 + Math.ceil(blocks / 256)) * 4),
-      accum: make('p2g accum', F3 * 8),
-      cellCount: make('cell count', C * 4),
-      cellRho: make('cell density', C * 4),
-      velNew: make('grid vel', F3 * 4),
-      velOld: make('grid vel old', F3 * 4),
-      velTmp: make('grid vel tmp', F3 * 4),
-      valid: make('face valid', F3 * 4),
-      faceW: make('face weights', F3 * 4),
-      cellFaceW: make('cell face weights', C * 8),
-      cellType: make('cell type', C * 4),
-      psi: make('pressure', C * 4),
-      rhs: make('pressure rhs', C * 8),
-      pressureTiles: make('pressure tiles', pressureTiles * 4),
-      stats: make('stats', 16),
-      dens: make('density accum', M3 * 4),
-      field: make('density field', M3 * 4),
-      sandT: make('sand thickness', this.sandN * this.sandN * 4),
-      sandT2: make('sand thickness (rotated)', this.sandN * this.sandN * 4),
-      sandSum: make('sand totals', 16),
-      sandOut: make('sand flux', this.sandN * this.sandN * 32),
-      sandS: make('sand surface', this.sandN * this.sandN * 4),
-      rockTop: make('rock top', this.sandN * this.sandN * 4),
-      rockPrev: make('rock top before', this.sandN * this.sandN * 4),
-      sandRest: make('sand at rest', this.sandN * this.sandN * 4),
-      causticAcc: make('caustic photons', this.causticN * this.causticN * 12),
-      causticPrev: make('caustic history', this.causticN * this.causticN * 16),
-      probePos: make('probes', PROBES * 16, STORAGE | GPUBufferUsage.COPY_DST),
-      probeOut: make('probe samples', PROBES * 32),
-      centroidAcc: make('water centroid', 16),
-      lightAcc: make('light photons', this.lightN ** 3 * 4),
-      motes: make('motes', this.moteCount * 16),
-      seedColumns: make('seed columns', (this.n * sub) ** 2 * 8),
-      moteCount: make('mote counts', this.moteN ** 3 * 4),
-      lightPrev: make('light history', this.lightN ** 3 * 4),
-    };
-    d.queue.writeBuffer(this.buffers.motes, 0, plan.motes);
-    d.queue.writeBuffer(this.buffers.sandT, 0, plan.sand);
-
-    this.staging = Array.from({ length: 3 }, (_, i) => ({
-      buffer: d.createBuffer({
-        label: `stats readback ${i}`,
-        size: READBACK_SIZE,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-      }),
-      busy: false,
-      time: 0,
-    }));
+    const created = createSimBuffers(
+      this.device,
+      {
+        capacity: this.capacity,
+        n: this.n,
+        faceCount: this.faceCount,
+        cellCount: this.cellCount,
+        renderN: this.renderN,
+        sandN: this.sandN,
+        causticN: this.causticN,
+        lightN: this.lightN,
+        moteN: this.moteN,
+        moteCount: this.moteCount,
+        affineStrength: this.cfg.affineStrength,
+        particlesPerCell: this.cfg.particlesPerCell,
+        pressureTiles: this.redBlackGroups().reduce((a, b) => a * b, 1),
+      },
+      plan,
+    );
+    this.buffers = created.buffers;
+    this.staging = created.staging;
   }
 
   /** What the photon tracer reads for the kelp's shadow (a 1-voxel stand-in without a forest). */
