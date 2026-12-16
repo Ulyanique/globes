@@ -20,7 +20,13 @@ import * as THREE from 'three/webgpu';
 import type { GlobeConfig } from '../config';
 import { advanceGlobeGlide, type Glide } from './globeGlide';
 import { stepGlobeSprings, updateGlobeKinematics } from './globeRig';
-import { canvasPointerPos, computeGlobeScreenRadius, computeTouchSpread, projectWorldToScreen } from './globeScreen';
+import {
+  canvasPointerPos,
+  computeGlobeScreenRadius,
+  computeTouchSpread,
+  projectGlobeOutline,
+  projectWorldToScreen,
+} from './globeScreen';
 import type { Vec3 } from '../sim/FluidSim';
 
 // While held, the globe follows the hand through a critically damped spring (~0.1 s): tilts
@@ -226,42 +232,7 @@ export class GlobeController {
    *  middle of the view shows as an ellipse, a little longer, and further out, than the circle
    *  round its projected centre. Centre, semi-axes (rx along angle, radians from +x, y down). */
   screenOutline(): { x: number; y: number; rx: number; ry: number; angle: number } {
-    const cam = this.camera;
-    const c = new THREE.Vector3().copy(this.center).applyMatrix4(cam.matrixWorldInverse);
-    const dist = c.length();
-    const R = this.cfg.outerRadius;
-    if (dist <= R * 1.001) {
-      const o = this.screenCircle();
-      return { x: o.x, y: o.y, rx: o.r, ry: o.r, angle: 0 };
-    }
-    // Where the sight lines graze the glass: a circle on the sphere, round the axis to its centre.
-    const axis = c.divideScalar(dist);
-    const sinA = R / dist;
-    const cosA = Math.sqrt(1 - sinA * sinA);
-    // e1: in the plane of that axis and the view's, so its two ends make the outline's long axis.
-    const e1 = new THREE.Vector3(0, 0, -1).addScaledVector(axis, axis.z);
-    if (e1.lengthSq() < 1e-10) e1.set(1, 0, 0);
-    e1.normalize();
-    const e2 = new THREE.Vector3().crossVectors(axis, e1);
-    const r = this.canvas.getBoundingClientRect();
-    const p = cam.projectionMatrix.elements;
-    const t = new THREE.Vector3();
-    const project = (phi: number): THREE.Vector2 => {
-      t.copy(axis).multiplyScalar(cosA).addScaledVector(e1, sinA * Math.cos(phi)).addScaledVector(e2, sinA * Math.sin(phi)).multiplyScalar(dist * cosA);
-      return new THREE.Vector2((0.5 + (0.5 * p[0] * t.x) / -t.z) * r.width, (0.5 - (0.5 * p[5] * t.y) / -t.z) * r.height);
-    };
-    const a = project(0);
-    const b = project(Math.PI);
-    const mid = a.clone().add(b).multiplyScalar(0.5);
-    const along = b.clone().sub(a);
-    const rx = along.length() / 2;
-    along.normalize();
-    let ry = 0;
-    for (let k = 1; k < 24; k++) {
-      const q = project((k / 24) * Math.PI).sub(mid);
-      ry = Math.max(ry, Math.abs(q.x * along.y - q.y * along.x));
-    }
-    return { x: mid.x, y: mid.y, rx, ry, angle: Math.atan2(along.y, along.x) };
+    return projectGlobeOutline(this.center, this.cfg.outerRadius, this.camera, this.canvas, () => this.screenCircle());
   }
 
   /** Gravity minus the container's acceleration, for the fluid solver. */

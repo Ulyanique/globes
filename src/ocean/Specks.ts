@@ -16,11 +16,11 @@ import { OCEAN_SUN } from '../render/shaders';
 import { Currents } from './Currents';
 import { createSpeckVisual } from './speckMaterial';
 import {
-  SPECK_Z_FAR,
-  SPECK_Z_NEAR,
   initSpeckTraits,
+  projectGlobeDisc,
   scatterSpecks,
-  writeSpeckSplat,
+  stepSpecks,
+  type SpeckTraits,
 } from './speckPhysics';
 import {
   MAX_SPREAD,
@@ -30,37 +30,15 @@ import {
   createSpeckRng,
 } from './specksMath';
 
-/** The specks fill a box that tiles the water (world units; the globe's radius is 1), from just
- *  behind the globe back into the deep: wide and tall enough for a 16:9 view zoomed out its
- *  furthest. */
-const Z_NEAR = SPECK_Z_NEAR;
-const Z_FAR = SPECK_Z_FAR;
 /** The depth (from the camera) at which the currents' speeds are reckoned (Currents.ts). */
 const CURRENT_DEPTH = 12;
-/** How quickly a speck takes up the water's motion (s): soon, being so light. */
-const FOLLOW_SECONDS = 0.35;
-/** Each speck's own wandering on top of the water's drift: how fast (world units/s) and how
- *  long it keeps a heading (s). */
-const WANDER = 0.006;
-const WANDER_SECONDS = 4;
-/** Tumbling: how long a speck keeps spinning one way (s), and how much livelier it turns in a
- *  current (per stage height per second of the current). */
-const TUMBLE_SECONDS = 1.8;
-const TUMBLE_STIR = 30;
 /** A press on the stage: how far round it the water is pushed (stage heights), how hard (stage
  *  heights per second, at the press) and how much it sets the specks spinning (rad/s). */
 const PUFF_RADIUS = 0.12;
 const PUFF_SPEED = 0.07;
 const PUFF_SPIN = 5;
-/** The pixel filter (device pixels, standard deviation): no speck is drawn smaller. */
-const PIXEL_SIGMA = 0.5;
-/** Depth of field: specks far behind the globe (which is in focus) blur by up to about this
- *  much (standard deviation, in pixels of a 1080-pixel-high stage). */
-const DEFOCUS = 0.7;
 /** A glint's halo (standard deviation, in pixels of a 1080-pixel-high stage). */
 const HALO_SIGMA = 2.2;
-/** Motion blur: the share of each frame the shutter is open (a film camera's half). */
-const SHUTTER = 0.5;
 
 /** The globe, as the water around it feels it. */
 export interface GlobeMotion {
@@ -87,15 +65,8 @@ export class Specks {
   private readonly wander: Float32Array;
   private readonly rot: Float32Array;
   private readonly spin: Float32Array;
-  // Each speck's make: radius, width (of its length), sinking speed, brightness, glint strength
-  // and sharpness, how briskly it tumbles.
-  private readonly radius: Float32Array;
-  private readonly width: Float32Array;
-  private readonly sink: Float32Array;
-  private readonly albedo: Float32Array;
-  private readonly shine: Float32Array;
-  private readonly sharp: Float32Array;
-  private readonly tumble: Float32Array;
+  // Each speck's make: radius, width, sinking speed, brightness, glint, sharpness, tumble rate.
+  private readonly traits: SpeckTraits;
   // Where each was drawn last (stage units; x < 0: off the stage), and how far away.
   private readonly stageX: Float32Array;
   private readonly stageY: Float32Array;
@@ -131,14 +102,7 @@ export class Specks {
     this.wander = new Float32Array(3 * count);
     this.rot = new Float32Array(4 * count);
     this.spin = new Float32Array(3 * count);
-    const traits = initSpeckTraits(count, this.rand);
-    this.radius = traits.radius;
-    this.width = traits.width;
-    this.sink = traits.sink;
-    this.albedo = traits.albedo;
-    this.shine = traits.shine;
-    this.sharp = traits.sharp;
-    this.tumble = traits.tumble;
+    this.traits = initSpeckTraits(count, this.rand);
     this.stageX = new Float32Array(count).fill(-1);
     this.stageY = new Float32Array(count);
     this.depth = new Float32Array(count);
@@ -234,150 +198,31 @@ export class Specks {
     }
     this.lastCam.set(cx, cy, cz);
     const g = globe.center;
-    const gd = (g.x - cx) * fx + (g.y - cy) * fy + (g.z - cz) * fz;
-    let disc = null;
-    if (gd > 0.5) {
-      const gx = (g.x - cx) * rx + (g.y - cy) * ry + (g.z - cz) * rz;
-      const gy = (g.x - cx) * ux + (g.y - cy) * uy + (g.z - cz) * uz;
-      const gv = globe.velocity;
-      disc = {
-        x: (gx / (gd * tanHalf * aspect) + 1) * 0.5 * aspect,
-        y: (1 - gy / (gd * tanHalf)) * 0.5,
-        r: globe.radius / (2 * gd * tanHalf),
-        u: (gv.x * rx + gv.y * ry + gv.z * rz) / refSpan,
-        v: -(gv.x * ux + gv.y * uy + gv.z * uz) / refSpan,
-      };
-    }
+    const gv = globe.velocity;
+    const { gd, disc } = projectGlobeDisc(
+      g.x, g.y, g.z, gv.x, gv.y, gv.z, globe.radius,
+      cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz,
+      tanHalf, aspect, refSpan,
+    );
     this.currents.step(h, frameU, frameV, disc);
 
     this.clock += h;
-    const t = this.clock;
-    const follow = 1 - Math.exp(-h / FOLLOW_SECONDS);
-    const wanderKeep = Math.exp(-h / WANDER_SECONDS);
-    const wanderKick = WANDER * Math.sqrt(1 - wanderKeep * wanderKeep);
-    const spinKeep = Math.exp(-h / TUMBLE_SECONDS);
-    const spinKick = Math.sqrt(1 - spinKeep * spinKeep);
-    // The water's slow drift: two broad, slow swirls across the view and a gentle sway.
-    const swayX = 0.008 * Math.sin(0.05 * t);
-    const swayZ = 0.004 * Math.cos(0.041 * t);
-    const p1 = 0.07 * t;
-    const p2 = 0.05 * t + 1.3;
-    const p3 = 0.11 * t + 2.1;
-    const p4 = 0.09 * t + 0.4;
-    const [Lx, Ly, Lz] = OCEAN_SUN;
-    const focus = Math.max(gd, 1);
-    const sigma2 = PIXEL_SIGMA * PIXEL_SIGMA;
-    const tile = Z_NEAR - Z_FAR;
-    const aPos = this.aPos.array as Float32Array;
-    const aShape = this.aShape.array as Float32Array;
-    const aLight = this.aLight.array as Float32Array;
-    const { flow, currents, stageX, stageY, depth } = this;
-
-    for (let i = 0; i < count; i++) {
-      const i3 = 3 * i;
-      const i4 = 4 * i;
-      let px = pos[i3];
-      let py = pos[i3 + 1];
-      let pz = pos[i3 + 2];
-
-      // The water's velocity here: its drift, plus the currents where the speck was last seen.
-      let wx = swayX + 0.025 * Math.sin(0.31 * px + p1) * Math.cos(0.42 * py + p2) + 0.009 * Math.cos(0.83 * px - p3) * Math.sin(0.67 * py + p4);
-      let wy = -0.018 * Math.cos(0.31 * px + p1) * Math.sin(0.42 * py + p2) - 0.011 * Math.sin(0.83 * px - p3) * Math.cos(0.67 * py + p4);
-      let wz = swayZ + 0.006 * Math.sin(0.37 * px + 0.29 * py + 0.05 * t);
-      let stir = 0;
-      if (stageX[i] >= 0) {
-        currents.velocityAt(stageX[i], stageY[i], flow);
-        wx += (flow.u * rx - flow.v * ux) * refSpan;
-        wy += (flow.u * ry - flow.v * uy) * refSpan;
-        wz += (flow.u * rz - flow.v * uz) * refSpan;
-        stir = Math.hypot(flow.u, flow.v);
-      }
-
-      // Its own wandering (a slow random walk), and its slight weight.
-      wander[i3] = wander[i3] * wanderKeep + wanderKick * this.gauss();
-      wander[i3 + 1] = wander[i3 + 1] * wanderKeep + wanderKick * this.gauss();
-      wander[i3 + 2] = wander[i3 + 2] * wanderKeep + wanderKick * this.gauss();
-      vel[i3] += (wx + wander[i3] - vel[i3]) * follow;
-      vel[i3 + 1] += (wy + wander[i3 + 1] - this.sink[i] - vel[i3 + 1]) * follow;
-      vel[i3 + 2] += (wz + wander[i3 + 2] - vel[i3 + 2]) * follow;
-      px += vel[i3] * h;
-      py += vel[i3 + 1] * h;
-      pz += vel[i3 + 2] * h;
-
-      // Tumbling: the spin wanders, livelier in a current.
-      const tumble = this.tumble[i] * (1 + TUMBLE_STIR * stir) * spinKick;
-      let sx = (spin[i3] = spin[i3] * spinKeep + tumble * this.gauss());
-      let sy = (spin[i3 + 1] = spin[i3 + 1] * spinKeep + tumble * this.gauss());
-      let sz = (spin[i3 + 2] = spin[i3 + 2] * spinKeep + tumble * this.gauss());
-      sx *= 0.5 * h;
-      sy *= 0.5 * h;
-      sz *= 0.5 * h;
-      let qx = rot[i4];
-      let qy = rot[i4 + 1];
-      let qz = rot[i4 + 2];
-      let qw = rot[i4 + 3];
-      // q += (spin, 0) * q dt / 2, renormalised.
-      const nx = qx + qw * sx + (sy * qz - sz * qy);
-      const ny = qy + qw * sy + (sz * qx - sx * qz);
-      const nz = qz + qw * sz + (sx * qy - sy * qx);
-      const nw = qw - (sx * qx + sy * qy + sz * qz);
-      const inv = 1 / Math.hypot(nx, ny, nz, nw);
-      qx = rot[i4] = nx * inv;
-      qy = rot[i4 + 1] = ny * inv;
-      qz = rot[i4 + 2] = nz * inv;
-      qw = rot[i4 + 3] = nw * inv;
-
-      // Keep it in the water around the view: the box tiles the water, centred on the view at
-      // the speck's depth.
-      if (pz > Z_NEAR) pz -= tile;
-      else if (pz < Z_FAR) pz += tile;
-      const along = (pz - cz) / fz;
-      const mx = cx + fx * along;
-      const my = cy + fy * along;
-      px -= tileX * Math.round((px - mx) / tileX);
-      py -= tileY * Math.round((py - my) / tileY);
-      pos[i3] = px;
-      pos[i3 + 1] = py;
-      pos[i3 + 2] = pz;
-
-      // On screen?
-      const ox = px - cx;
-      const oy = py - cy;
-      const oz = pz - cz;
-      const d = ox * fx + oy * fy + oz * fz;
-      const xc = ox * rx + oy * ry + oz * rz;
-      const yc = ox * ux + oy * uy + oz * uz;
-      const halfW = d * tanHalf * aspect * 1.02;
-      const halfH = d * tanHalf * 1.02;
-      if (d < 0.5 || xc > halfW || xc < -halfW || yc > halfH || yc < -halfH) {
-        stageX[i] = -1;
-        aShape[i4 + 3] = 0;
-        continue;
-      }
-      const nsx = (xc / (d * tanHalf * aspect) + 1) * 0.5 * aspect;
-      const nsy = (1 - yc / (d * tanHalf)) * 0.5;
-      // How far it moved across the screen this frame (pixels, y up), smeared by the shutter.
-      let smearX = 0;
-      let smearY = 0;
-      if (stageX[i] >= 0) {
-        smearX = (nsx - stageX[i]) * heightPx * SHUTTER;
-        smearY = (stageY[i] - nsy) * heightPx * SHUTTER;
-        if (smearX * smearX + smearY * smearY > 6400) smearX = smearY = 0; // (it wrapped round the box)
-      }
-      stageX[i] = nsx;
-      stageY[i] = nsy;
-      depth[i] = d;
-
-      writeSpeckSplat(
-        i, px, py, pz, ox, oy, oz, d, xc, yc,
-        qx, qy, qz, qw, smearX, smearY,
-        rx, ry, rz, ux, uy, uz, fx, fy, fz,
-        Lx, Ly, Lz, kPx, this.radius[i], this.width[i],
-        this.albedo[i], this.shine[i], this.sharp[i],
-        DEFOCUS, scale, focus, sigma2,
-        aPos, aShape, aLight,
-      );
-    }
+    stepSpecks({
+      count, h, clock: this.clock, tileX, tileY,
+      cx, cy, cz, rx, ry, rz, ux, uy, uz, fx, fy, fz,
+      tanHalf, aspect, heightPx, kPx, refSpan, scale,
+      focus: Math.max(gd, 1),
+      sun: OCEAN_SUN,
+      currents: this.currents,
+      flow: this.flow,
+      pos, vel, wander, rot, spin,
+      stageX: this.stageX, stageY: this.stageY, depth: this.depth,
+      traits: this.traits,
+      gauss: this.gauss,
+      aPos: this.aPos.array as Float32Array,
+      aShape: this.aShape.array as Float32Array,
+      aLight: this.aLight.array as Float32Array,
+    });
     this.aPos.needsUpdate = true;
     this.aShape.needsUpdate = true;
     this.aLight.needsUpdate = true;
@@ -400,7 +245,7 @@ export class Specks {
   private scatter(cx: number, cy: number, cz: number, fx: number, fy: number, fz: number): void {
     scatterSpecks(
       this.count, this.tileX, this.tileY, cx, cy, cz, fx, fy, fz,
-      this.pos, this.rot, this.spin, this.stageX, this.tumble, this.rand, this.gauss,
+      this.pos, this.rot, this.spin, this.stageX, this.traits.tumble, this.rand, this.gauss,
     );
   }
 }
