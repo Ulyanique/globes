@@ -171,4 +171,57 @@ describe('shared math and fish helpers', () => {
       assert.ok(avoid[1] < 0, 'overhead air steers downward along -y');
     });
   });
+
+  it('koi probe/chain/freeDistance and clown probe/water helpers preserve bounds and startle rules', async () => {
+    await withVite(async (load) => {
+      const { advanceKoiChain, buildKoiProbePoints, koiFreeDistance } = await load('/src/fish/koiSense.ts');
+      const { buildClownProbePoints, summarizeClownWater } = await load('/src/fish/clownSpots.ts');
+
+      const spine = Array.from({ length: 12 }, (_, i) => [0.5 - i * 0.05, 0, 0]);
+      const kp = buildKoiProbePoints(16, spine, [0, 3, 6, 9, 11], [1, 0, 0], 1);
+      assert.equal(kp.length, 64);
+      assert.ok(kp[4 * 8] > spine[0][0], 'forward probe extends ahead of snout');
+
+      const dGlass = koiFreeDistance([0, 0, 0], [1, 0, 0], 1, -0.8, 0.8, 1);
+      assert.ok(Math.abs(dGlass - 0.86) < 1e-12);
+      const dTop = koiFreeDistance([0, 0.5, 0], [0, 1, 0], 1, -0.8, 0.8, 1);
+      assert.ok(Math.abs(dTop - 0.18) < 1e-12);
+
+      const sand = new Float32Array(12).fill(0.0);
+      const moved = advanceKoiChain(
+        [[0.98, -0.05, 0], [0.9, -0.05, 0]],
+        [1, -1, 0],
+        [1, 0, 0],
+        0.1,
+        0.08,
+        0.1,
+        1.0,
+        [0, 1],
+        sand,
+        () => 0.05,
+      );
+      assert.ok(Math.hypot(...moved.chain[0]) < 1.0, 'head stays inside glass');
+      assert.ok(moved.chain[0][1] >= 0.05, 'head stays above sand');
+      assert.equal(moved.drift[1], 0, 'downward drift zeroes on sand contact');
+
+      const cp = buildClownProbePoints(7, spine, [1, 0, 0], [0, 1, 0], 0.2);
+      assert.equal(cp.length, 28);
+      const probes = new Float32Array(7 * 4);
+      probes[0] = 0.2;
+      probes[3] = 1;
+      probes[4 * 3 + 3] = 1;
+      probes[4 * 4 + 3] = 1;
+      const calm = summarizeClownWater(probes, 0.5, [0.1, 0, 0], false, 0.5);
+      assert.equal(calm.startled, false);
+      assert.equal(calm.airAbove, 0);
+      assert.ok(Math.abs(calm.water[0] - Math.fround(0.2)) < 1e-6);
+
+      const rushed = summarizeClownWater(probes, 0.5, [0.6, 0, 0], false, 0.5);
+      assert.equal(rushed.startled, true);
+      probes[4 * 3 + 3] = 0;
+      const exposed = summarizeClownWater(probes, 0.5, [0, 0, 0], false, 0.5);
+      assert.equal(exposed.airAbove, 1);
+      assert.equal(exposed.startled, true);
+    });
+  });
 });

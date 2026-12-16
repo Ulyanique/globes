@@ -91,7 +91,7 @@ describe('GlobeController', () => {
   it('globeScreen and globeGlide handle projections, touch spread, and glide curves', async () => {
     await withVite(async (load) => {
       const THREE = await load('three/webgpu');
-      const { canvasPointerPos, computeGlobeScreenRadius, computeTouchSpread, projectWorldToScreen } = await load('/src/interaction/globeScreen.ts');
+      const { canvasPointerPos, computeGlobeScreenRadius, computeTouchSpread, projectGlobeOutline, projectWorldToScreen } = await load('/src/interaction/globeScreen.ts');
       const { advanceGlobeGlide, minimumJerk, minimumJerkRate } = await load('/src/interaction/globeGlide.ts');
 
       const canvas = { getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }) };
@@ -144,6 +144,14 @@ describe('GlobeController', () => {
       assert.equal(end.stageX, 10 - 20);
       assert.equal(end.pan, 4 - 8);
       assert.equal(end.stageVel, 0);
+
+      const fallback = () => ({ x: 400, y: 300, r: 99 });
+      const inside = projectGlobeOutline(new THREE.Vector3(0, 0, 4.5), 1, camera, canvas, fallback);
+      assert.deepEqual(inside, { x: 400, y: 300, rx: 99, ry: 99, angle: 0 });
+      const centered = projectGlobeOutline(new THREE.Vector3(0, 0, 0), 1, camera, canvas, fallback);
+      assert.ok(Math.abs(centered.rx - centered.ry) < 1e-2, 'centered sphere projects as a circle');
+      const offset = projectGlobeOutline(new THREE.Vector3(2, 0, 0), 1, camera, canvas, fallback);
+      assert.ok(offset.rx > offset.ry, 'off-axis sphere stretches radially under perspective');
     });
   });
 });
