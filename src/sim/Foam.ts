@@ -24,6 +24,7 @@
 import commonWGSL from './shaders/common.wgsl?raw';
 import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import { applyCsvParams, parseNonNegParam } from './query';
+import { createFoamResources } from './foamBuffers';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import foamWGSL from './shaders/foam.wgsl?raw';
 
@@ -130,50 +131,33 @@ export class Foam {
     this.boilChance = parseNonNegParam(q, 'boilrate', BOIL_CHANCE, 1);
     this.binN = Math.ceil((2 * radius) / (BIN * this.m));
     this.boilN = Math.ceil((2 * radius) / (BOIL_CELL * this.m));
-    const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const make = (label: string, size: number) => device.createBuffer({ label, size: Math.max(16, size), usage: STORAGE });
     const nBins = this.binN * this.binN + 1;
-    this.queue = make('foam queue', FOAM_QUEUE * 32);
-    this.ctrl = make('foam counts', CTRL_WORDS * 4);
-    this.buffers = {
-      foamS: make('foam (sorted)', FOAM_CAP * 16),
-      foamA: make('foam (moved)', FOAM_CAP * 16),
-      binCount: make('foam bin counts', nBins * 4),
-      binStart: make('foam bin starts', nBins * 4),
-      binFill: make('foam bin fill', nBins * 4),
-      boilGrid: make('boil grid', this.boilN * this.boilN * 16 * 4),
-      surf: make('water top', SURF_N * SURF_N * 4),
-      aerAcc: make('aeration', AERATION_N ** 3 * 4),
-    };
-    this.bubbles = [0, 1].map((i) => make(`bubbles ${i}`, BUBBLE_CAP * 32));
-    this.boils = [0, 1].map((i) => make(`boils ${i}`, BOIL_CAP * 32));
-    this.uniform = device.createBuffer({ label: 'foam params', size: W_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.map = device.createTexture({
-      label: 'foam map',
-      size: [FOAM_MAP_N, FOAM_MAP_N],
-      mipLevelCount: MIPS,
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    const res = createFoamResources(device, {
+      foamCap: FOAM_CAP,
+      bubbleCap: BUBBLE_CAP,
+      boilCap: BOIL_CAP,
+      foamQueue: FOAM_QUEUE,
+      ctrlWords: CTRL_WORDS,
+      wWords: W_WORDS,
+      nBins,
+      boilN: this.boilN,
+      surfN: SURF_N,
+      aerationN: AERATION_N,
+      foamMapN: FOAM_MAP_N,
+      mips: MIPS,
+      foamPartW: FOAM_PART_W,
+      foamBinW: FOAM_BIN_W,
     });
-    this.aeration = device.createTexture({
-      label: 'aeration',
-      dimension: '3d',
-      size: [AERATION_N, AERATION_N, AERATION_N],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.particles = device.createTexture({
-      label: 'foam particles (render)',
-      size: [FOAM_PART_W, FOAM_CAP / FOAM_PART_W],
-      format: 'rgba32float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-    });
-    this.binTex = device.createTexture({
-      label: 'foam bins (render)',
-      size: [FOAM_BIN_W, Math.ceil(nBins / FOAM_BIN_W)],
-      format: 'r32float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-    });
+    this.queue = res.queue;
+    this.ctrl = res.ctrl;
+    this.buffers = res.buffers;
+    this.bubbles = res.bubbles;
+    this.boils = res.boils;
+    this.uniform = res.uniform;
+    this.map = res.map;
+    this.aeration = res.aeration;
+    this.particles = res.particles;
+    this.binTex = res.binTex;
   }
 
   /** What the renderer needs to find the foam's particles and draw their bubbles (shaders.ts

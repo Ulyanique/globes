@@ -2,8 +2,6 @@
 // See docs/architecture.md for the method; kernels live in ./shaders and helpers in ./fluid.
 
 import type { GlobeConfig, LightConfig, SimConfig } from '../config';
-import { CLOWN_FIELD, CLOWN_FISH } from '../fish/clownWGSL';
-import { KOI_FIELD } from '../fish/koiWGSL';
 import type { KoiSense } from '../fish/Koi';
 import type { KelpForest } from '../kelp/KelpForest';
 import type { Reef } from '../reef/Reef';
@@ -47,6 +45,7 @@ import {
 import { GpuProfiler } from './fluid/profiler';
 import { encodeFluidReadback, startFluidReadback } from './fluid/readback';
 import { computeSeedPlan, fillHeight, type SeedDomain, type SeedPlan } from './fluid/seed';
+import { createSimTextures } from './fluid/textures';
 
 export { fillHeight, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 };
 
@@ -211,73 +210,28 @@ export class FluidSim {
       size: PARAMS_SIZE,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this.densityTexture = device.createTexture({
-      label: 'water density',
-      dimension: '3d',
-      size: [this.renderN, this.renderN, this.renderN],
-      format: device.features.has('texture-formats-tier1') ? 'r16float' : 'rgba16float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
     this.sandN = cfg.sandResolution;
     this.causticN = cfg.causticResolution;
-    this.sandTexture = device.createTexture({
-      label: 'sand thickness',
-      size: [this.sandN, this.sandN],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.causticTexture = device.createTexture({
-      label: 'sand caustics',
-      size: [this.causticN, this.causticN],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
     this.lightN = cfg.lightResolution;
-    this.lightTexture = device.createTexture({
-      label: 'light shafts',
-      dimension: '3d',
-      size: [this.lightN, this.lightN, this.lightN],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.koiField = device.createTexture({
-      label: 'koi shape',
-      dimension: '3d',
-      size: [...KOI_FIELD],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.clownField = device.createTexture({
-      label: 'clownfish shapes',
-      dimension: '3d',
-      size: [CLOWN_FIELD[0], CLOWN_FIELD[1], CLOWN_FIELD[2] * CLOWN_FISH],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
     this.moteN = cfg.moteGrid;
     this.moteCount = cfg.motes;
-    this.moteTexture = device.createTexture({
-      label: 'motes',
-      dimension: '3d',
-      size: [this.moteN * (FluidSim.MOTE_K + 1), this.moteN, this.moteN],
-      format: 'rgba32float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    const textures = createSimTextures(device, {
+      renderN: this.renderN,
+      sandN: this.sandN,
+      causticN: this.causticN,
+      lightN: this.lightN,
+      moteN: this.moteN,
+      moteK: FluidSim.MOTE_K,
     });
-    this.densitySampler = device.createSampler({
-      label: 'density',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-      addressModeW: 'clamp-to-edge',
-    });
-    this.sandSampler = device.createSampler({
-      label: 'sand',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
+    this.densityTexture = textures.densityTexture;
+    this.sandTexture = textures.sandTexture;
+    this.causticTexture = textures.causticTexture;
+    this.lightTexture = textures.lightTexture;
+    this.koiField = textures.koiField;
+    this.clownField = textures.clownField;
+    this.moteTexture = textures.moteTexture;
+    this.densitySampler = textures.densitySampler;
+    this.sandSampler = textures.sandSampler;
   }
 
   /** Where to sample the water for the koi this frame (KOI_PROBES points, xyz + pad). */

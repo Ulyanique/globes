@@ -9,11 +9,12 @@
 // neither flicker nor vanish: what a camera would record).
 
 import * as THREE from 'three/webgpu';
-import { attribute, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, positionGeometry, uniform, varying, vec4, wgsl, wgslFn } from 'three/tsl';
+import { uniform } from 'three/tsl';
 import type { LightConfig } from '../config';
 import type { OceanBackdrop } from '../render/OceanBackdrop';
-import { envWGSL, OCEAN_SUN, oceanWGSL } from '../render/shaders';
+import { OCEAN_SUN } from '../render/shaders';
 import { Currents } from './Currents';
+import { createSpeckVisual } from './speckMaterial';
 import {
   MAX_SPREAD,
   TILE_X,
@@ -22,7 +23,6 @@ import {
   createSpeckRng,
   splatFootprint,
 } from './specksMath';
-import { SPECK_WGSL } from './specksWGSL';
 
 /** The specks fill a box that tiles the water (world units; the globe's radius is 1), from just
  *  behind the globe back into the deep: wide and tall enough for a 16:9 view zoomed out its
@@ -151,42 +151,14 @@ export class Specks {
       this.tumble[i] = 0.35 + 1.0 * this.rand();
     }
 
-    const n = 4 * count;
-    this.aPos = new THREE.InstancedBufferAttribute(new Float32Array(n), 4).setUsage(THREE.DynamicDrawUsage);
-    this.aShape = new THREE.InstancedBufferAttribute(new Float32Array(n), 4).setUsage(THREE.DynamicDrawUsage);
-    this.aLight = new THREE.InstancedBufferAttribute(new Float32Array(n), 4).setUsage(THREE.DynamicDrawUsage);
-
-    const geometry = new THREE.InstancedBufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
-    geometry.setIndex([0, 1, 2, 0, 2, 3]);
-    geometry.setAttribute('speckPos', this.aPos);
-    geometry.setAttribute('speckShape', this.aShape);
-    geometry.setAttribute('speckLight', this.aLight);
-    geometry.instanceCount = this.count;
-
-    const includes = [wgsl(envWGSL(light)), wgsl(oceanWGSL()), wgsl(SPECK_WGSL)];
-    const lightFn = wgslFn('fn speck_lightOf(p: vec3f, cam: vec3f, t: f32, k: vec4f) -> vec4f { return speck_light(p, cam, t, k); }', includes);
-    const cornerFn = wgslFn('fn speck_cornerOf(corner: vec2f, shape: vec4f, halo: f32, px: vec4f) -> vec2f { return speck_corner(corner, shape, halo, px); }', includes);
-    const splatFn = wgslFn('fn speck_splatOf(off: vec2f, shape: vec4f, lit: vec4f, px: vec4f) -> vec4f { return speck_splat(off, shape, lit, px); }', includes);
-
-    const p = attribute('speckPos', 'vec4');
-    const shape = attribute('speckShape', 'vec4');
-    const k = attribute('speckLight', 'vec4');
-    const lit = (lightFn({ p: p.xyz, cam: cameraPosition, t: time, k }) as unknown as ReturnType<typeof vec4>).toVar('speckLit');
-    const off = (cornerFn({ corner: positionGeometry.xy, shape, halo: lit.w, px: this.uPx }) as unknown as ReturnType<typeof vec4>).toVar('speckOff');
-    const world = p.xyz.add(this.uRight.mul(off.x).add(this.uUp.mul(off.y)).mul(p.w));
-
-    const material = new THREE.MeshBasicNodeMaterial();
-    material.vertexNode = cameraProjectionMatrix.mul(cameraViewMatrix).mul(vec4(world, 1.0)) as unknown as typeof material.vertexNode;
-    material.colorNode = splatFn({ off: varying(off.xy), shape: varying(shape), lit: varying(lit), px: this.uPx }) as unknown as typeof material.colorNode;
-    // Light added to what lies behind (the backdrop); drawn before the globe, which covers them.
-    material.blending = THREE.AdditiveBlending;
-    material.depthTest = false;
-    material.depthWrite = false;
-
-    this.mesh = new THREE.Mesh(geometry, material);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -1;
+    const vis = createSpeckVisual(count, this.count, light, time, HALO_SIGMA);
+    this.aPos = vis.aPos;
+    this.aShape = vis.aShape;
+    this.aLight = vis.aLight;
+    this.uRight = vis.uRight;
+    this.uUp = vis.uUp;
+    this.uPx = vis.uPx;
+    this.mesh = vis.mesh;
   }
 
   /** The pointer is at (x, y) on the stage (stage units: the stage's height is 1). */
