@@ -23,10 +23,16 @@ import { KOI_SHAPE, KOI_SPINE, KOI_TEX_WIDTH } from './koiWGSL';
 import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
-import { add, approach, clamp, cross, dot, len, mul, norm, sub, wrap, type Vec3 } from '../math/vec3';
+import { add, approach, clamp, dot, len, mul, norm, sub, wrap, type Vec3 } from '../math/vec3';
 import { buildKoiSpine, koiHalfThickness, pickKoiTarget } from './koiMotion';
 import { updateKoiBarbels, updateKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
-import { computeKoiAvoidance, summarizeKoiSense } from './koiSense';
+import {
+  advanceKoiChain,
+  buildKoiProbePoints,
+  computeKoiAvoidance,
+  koiFreeDistance,
+  summarizeKoiSense,
+} from './koiSense';
 
 export type { Vec3 };
 
@@ -176,27 +182,7 @@ export class Koi implements Feeder {
 
   /** Where the GPU should sample the water for us (xyz + unused w), KOI_PROBES points. */
   probePoints(): Float32Array {
-    const out = new Float32Array(KOI_PROBES * 4);
-    const s = this.spine;
-    const k = this.scale;
-    const head = s[0];
-    const h = this.heading();
-    const right = norm(cross(h, [0, 1, 0]));
-    const pts: Vec3[] = [
-      ...BODY_PROBES.map((i) => s[i]),
-      add(s[2], [0, 0.06 * k, 0]),
-      add(s[6], [0, 0.07 * k, 0]),
-      add(s[6], [0, 0.13 * k, 0]),
-      add(head, mul(h, 0.1 * k)),
-      add(head, mul(h, 0.2 * k)),
-      add(add(head, mul(h, 0.15 * k)), [0, 0.08 * k, 0]),
-      add(add(head, mul(h, 0.15 * k)), [0, -0.08 * k, 0]),
-      add(head, mul(h, 0.3 * k)),
-      add(head, mul(right, 0.12 * k)),
-      add(head, mul(right, -0.12 * k)),
-    ];
-    pts.forEach((p, i) => out.set([p[0], p[1], p[2], 0], 4 * i));
-    return out;
+    return buildKoiProbePoints(KOI_PROBES, this.spine, BODY_PROBES, this.heading(), this.scale);
   }
 
   // ------------------------------------------------------------------ update
@@ -344,41 +330,21 @@ export class Koi implements Feeder {
     if (dl > 1.2) this.drift = mul(this.drift, 1.2 / dl);
 
     // --- move: the head swims, the water carries everything, the body follows the head ----
-    const hNew = this.heading();
-    this.chain[0] = add(this.chain[0], mul(add(mul(hNew, this.speed), this.drift), dt));
-    for (let i = 1; i < KOI_SPINE; i++) {
-      const carried = add(this.chain[i], mul(this.drift, dt));
-      this.chain[i] = add(this.chain[i - 1], mul(norm(sub(carried, this.chain[i - 1])), this.seg));
-    }
-
     // --- never through the glass or into the sand ------------------------------------------
-    for (let pass = 0; pass < 2; pass++) {
-      let worst = 0;
-      let dir: Vec3 = [0, 0, 0];
-      for (let i = 0; i < KOI_SPINE; i++) {
-        const p = this.chain[i];
-        const r = len(p);
-        const excess = r + this.halfThickness(i / (KOI_SPINE - 1)) + 0.006 - env.radius;
-        if (excess > worst) { worst = excess; dir = mul(p, -1 / Math.max(r, 1e-6)); }
-      }
-      if (worst > 0) {
-        this.chain = this.chain.map((p) => add(p, mul(dir, worst)));
-        const out = -dot(this.drift, dir);
-        if (out > 0) this.drift = add(this.drift, mul(dir, out));
-      }
-    }
-    if (sn) {
-      let worst = 0;
-      for (let k = 0; k < BODY_PROBES.length; k++) {
-        const i = BODY_PROBES[k];
-        const excess = sn.sand[k] + this.halfThickness(i / (KOI_SPINE - 1)) + 0.004 - this.chain[i][1];
-        worst = Math.max(worst, excess);
-      }
-      if (worst > 0) {
-        this.chain = this.chain.map((p) => add(p, [0, worst, 0]));
-        if (this.drift[1] < 0) this.drift[1] = 0;
-      }
-    }
+    const moved = advanceKoiChain(
+      this.chain,
+      this.drift,
+      this.heading(),
+      this.speed,
+      this.seg,
+      dt,
+      env.radius,
+      BODY_PROBES,
+      sn ? sn.sand : null,
+      (s) => this.halfThickness(s),
+    );
+    this.chain = moved.chain;
+    this.drift = moved.drift;
 
     // Its lips push out and open to suck in food (fast), and close again.
     this.gape = approach(this.gape, this.gapeWant, dt, this.gapeWant > this.gape ? 0.06 : 0.18);
@@ -423,15 +389,7 @@ export class Koi implements Feeder {
   /** How far the fish could swim from p along d before getting close to the glass, the
    *  sand or the surface (the resting levels; the probes handle the details). */
   private freeDistance(p: Vec3, d: Vec3, env: KoiEnv): number {
-    const k = this.scale;
-    const R = env.radius - 0.14 * k;
-    const b = dot(p, d);
-    const c = dot(p, p) - R * R;
-    const disc = b * b - c;
-    let t = disc > 0 ? Math.max(0, -b + Math.sqrt(disc)) : 0;
-    if (d[1] > 1e-4) t = Math.min(t, Math.max(0, (env.level - 0.12 * k - p[1]) / d[1]));
-    if (d[1] < -1e-4) t = Math.min(t, Math.max(0, (env.sandLevel + 0.12 * k - p[1]) / d[1]));
-    return t;
+    return koiFreeDistance(p, d, env.radius, env.sandLevel, env.level, this.scale);
   }
 
   /** A point in the open water to swim towards: ahead-ish, so turns stay gentle arcs. */

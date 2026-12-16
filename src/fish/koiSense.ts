@@ -1,6 +1,6 @@
-// Pure water-sensing and obstacle-avoidance steering helpers for Koi.
+// Pure water-sensing, probe layout, obstacle avoidance, and chain-constraint helpers for Koi.
 
-import { add, clamp, len, mul, norm, sub, type Vec3 } from '../math/vec3';
+import { add, clamp, cross, dot, len, mul, norm, sub, type Vec3 } from '../math/vec3';
 
 export interface KoiWaterReading {
   wet: number;
@@ -78,4 +78,105 @@ export function computeKoiAvoidance(opts: {
     if (reading.air(8) > 0) avoid = add(avoid, [0, -1.4 * reading.air(8), 0]);
   }
   return avoid;
+}
+
+/** Packs KOI_PROBES water-sampling points around the spine, back, snout, and flanks. */
+export function buildKoiProbePoints(
+  probeCount: number,
+  spine: Vec3[],
+  bodyProbes: readonly number[],
+  heading: Vec3,
+  scale: number,
+): Float32Array {
+  const out = new Float32Array(probeCount * 4);
+  const head = spine[0];
+  const right = norm(cross(heading, [0, 1, 0]));
+  const pts: Vec3[] = [
+    ...bodyProbes.map((i) => spine[i]),
+    add(spine[2], [0, 0.06 * scale, 0]),
+    add(spine[6], [0, 0.07 * scale, 0]),
+    add(spine[6], [0, 0.13 * scale, 0]),
+    add(head, mul(heading, 0.1 * scale)),
+    add(head, mul(heading, 0.2 * scale)),
+    add(add(head, mul(heading, 0.15 * scale)), [0, 0.08 * scale, 0]),
+    add(add(head, mul(heading, 0.15 * scale)), [0, -0.08 * scale, 0]),
+    add(head, mul(heading, 0.3 * scale)),
+    add(head, mul(right, 0.12 * scale)),
+    add(head, mul(right, -0.12 * scale)),
+  ];
+  pts.forEach((p, i) => out.set([p[0], p[1], p[2], 0], 4 * i));
+  return out;
+}
+
+/** Ray distance from p along unit direction d before hitting the glass, water surface, or sand. */
+export function koiFreeDistance(
+  p: Vec3,
+  d: Vec3,
+  radius: number,
+  sandLevel: number,
+  level: number,
+  scale: number,
+): number {
+  const R = radius - 0.14 * scale;
+  const b = dot(p, d);
+  const c = dot(p, p) - R * R;
+  const disc = b * b - c;
+  let t = disc > 0 ? Math.max(0, -b + Math.sqrt(disc)) : 0;
+  if (d[1] > 1e-4) t = Math.min(t, Math.max(0, (level - 0.12 * scale - p[1]) / d[1]));
+  if (d[1] < -1e-4) t = Math.min(t, Math.max(0, (sandLevel + 0.12 * scale - p[1]) / d[1]));
+  return t;
+}
+
+/** Advances the follow-the-leader backbone chain and pushes it clear of glass and sand. */
+export function advanceKoiChain(
+  chain: Vec3[],
+  drift: Vec3,
+  heading: Vec3,
+  speed: number,
+  seg: number,
+  dt: number,
+  radius: number,
+  bodyProbes: readonly number[],
+  sand: Float32Array | null,
+  halfThickness: (s: number) => number,
+): { chain: Vec3[]; drift: Vec3 } {
+  const n = chain.length;
+  let nextChain = chain.slice();
+  let nextDrift = drift;
+  nextChain[0] = add(nextChain[0], mul(add(mul(heading, speed), nextDrift), dt));
+  for (let i = 1; i < n; i++) {
+    const carried = add(nextChain[i], mul(nextDrift, dt));
+    nextChain[i] = add(nextChain[i - 1], mul(norm(sub(carried, nextChain[i - 1])), seg));
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    let worst = 0;
+    let dir: Vec3 = [0, 0, 0];
+    for (let i = 0; i < n; i++) {
+      const p = nextChain[i];
+      const r = len(p);
+      const excess = r + halfThickness(i / (n - 1)) + 0.006 - radius;
+      if (excess > worst) {
+        worst = excess;
+        dir = mul(p, -1 / Math.max(r, 1e-6));
+      }
+    }
+    if (worst > 0) {
+      nextChain = nextChain.map((p) => add(p, mul(dir, worst)));
+      const out = -dot(nextDrift, dir);
+      if (out > 0) nextDrift = add(nextDrift, mul(dir, out));
+    }
+  }
+  if (sand) {
+    let worst = 0;
+    for (let k = 0; k < bodyProbes.length; k++) {
+      const i = bodyProbes[k];
+      const excess = sand[k] + halfThickness(i / (n - 1)) + 0.004 - nextChain[i][1];
+      worst = Math.max(worst, excess);
+    }
+    if (worst > 0) {
+      nextChain = nextChain.map((p) => add(p, [0, worst, 0]));
+      if (nextDrift[1] < 0) nextDrift = [nextDrift[0], 0, nextDrift[2]];
+    }
+  }
+  return { chain: nextChain, drift: nextDrift };
 }

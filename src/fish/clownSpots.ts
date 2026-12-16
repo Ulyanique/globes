@@ -1,7 +1,7 @@
-// Anemone-crown coordinate transforms, nesting spot selection, and swim-loop planning for Clownfish.
+// Anemone-crown coordinate transforms, nesting spot selection, swim-loop planning, and water probes for Clownfish.
 
 import type { Crown } from './clownShape';
-import { clamp, type Vec3 } from '../math/vec3';
+import { add, clamp, mul, type Vec3 } from '../math/vec3';
 
 export interface ClownSpot {
   rho: number;
@@ -66,4 +66,53 @@ export function planClownSwim(crown: Crown, startTheta: number, rand: () => numb
     theta += dir * (0.5 + 0.7 * rand());
   }
   return path;
+}
+
+/** Packs CLOWN_PROBES water-sampling points around body, overhead air, and snout ahead. */
+export function buildClownProbePoints(
+  probeCount: number,
+  spine: Vec3[],
+  facing: Vec3,
+  up: Vec3,
+  bodyLength: number,
+): Float32Array {
+  const out = new Float32Array(probeCount * 4);
+  const pts: Vec3[] = [
+    spine[0],
+    spine[5],
+    spine[10],
+    add(spine[0], mul(up, 0.5 * bodyLength)),
+    add(spine[5], mul(up, 0.6 * bodyLength)),
+    add(spine[0], mul(facing, 0.5 * bodyLength)),
+    add(spine[0], mul(facing, bodyLength)),
+  ];
+  for (let i = 0; i < probeCount; i++) {
+    const p = pts[Math.min(i, pts.length - 1)];
+    out.set([p[0], p[1], p[2], 0], 4 * i);
+  }
+  return out;
+}
+
+/** Summarizes local water flow, overhead air fraction, and startle trigger for a clownfish. */
+export function summarizeClownWater(
+  probes: Float32Array | null,
+  iso: number,
+  envFlow: ArrayLike<number> | null | undefined,
+  handled: boolean,
+  rushThreshold: number,
+): { water: Vec3; airAbove: number; startled: boolean } {
+  let wet = 0;
+  const u: Vec3 = [0, 0, 0];
+  if (probes) {
+    for (let k = 0; k < 3; k++) {
+      if (probes[4 * k + 3] > iso) {
+        wet++;
+        for (let a = 0; a < 3; a++) u[a] += probes[4 * k + a];
+      }
+    }
+  }
+  const water: Vec3 = wet > 0 ? mul(u, 1 / wet) : [0, 0, 0];
+  const airAbove = probes ? clamp(1 - Math.min(probes[4 * 3 + 3], probes[4 * 4 + 3]) / iso, 0, 1) : 0;
+  const rush = envFlow ? Math.hypot(envFlow[0], envFlow[1], envFlow[2]) : 0;
+  return { water, airAbove, startled: handled || rush > rushThreshold || airAbove > 0.2 };
 }

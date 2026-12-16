@@ -9,7 +9,7 @@ import { Foam } from './Foam';
 import { Splash } from './Splash';
 import { hasRayTracing } from '../rt/rt';
 import { RtScene } from '../rt/RtScene';
-import { encodeContainerBuild } from './fluid/container';
+import { encodeContainerBuild, encodeRestartBuffers } from './fluid/container';
 import { createSimBuffers, type StagingSlot } from './fluid/buffers';
 import { readFluidDebugStats } from './fluid/debug';
 import {
@@ -331,15 +331,19 @@ export class FluidSim {
     q.writeBuffer(this.paramsBuffer, 0, this.paramsData);
     const enc = this.device.createCommandEncoder({ label: 'sim restart' });
     this.encodeSeed(enc, plan);
-    enc.clearBuffer(b.vel);
-    enc.clearBuffer(b.affine);
-    enc.clearBuffer(b.psi);
-    enc.clearBuffer(b.causticPrev);
-    enc.clearBuffer(b.lightPrev);
-    this.whitewater.clear(enc);
-    this.splash.clear(enc);
-    encodeContainerBuild(enc, b, this.sandN, this.s, this.n, (p, name, g) => this.run(p, name, g));
-    this.encodeDensity(enc);
+    encodeRestartBuffers(
+      enc,
+      b,
+      this.sandN,
+      this.s,
+      this.n,
+      () => {
+        this.whitewater.clear(enc);
+        this.splash.clear(enc);
+      },
+      () => this.encodeDensity(enc),
+      (p, name, g) => this.run(p, name, g),
+    );
     q.submit([enc.finish()]);
     this.prevDt = 0;
     this.maxSpeed = 0;

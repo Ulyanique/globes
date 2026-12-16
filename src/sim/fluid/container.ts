@@ -22,3 +22,23 @@ export function encodeContainerBuild(
   run(pass, 'initCells', cellGroups(n));
   pass.end();
 }
+
+export function encodeRestartBuffers(
+  enc: GPUCommandEncoder,
+  buffers: Record<string, GPUBuffer>,
+  sandN: number,
+  s: number,
+  n: number,
+  clearEffects: () => void,
+  encodeDensity: () => void,
+  run: (pass: GPUComputePassEncoder, name: string, groups: Dispatch) => void,
+): void {
+  enc.clearBuffer(buffers.vel);
+  enc.clearBuffer(buffers.affine);
+  enc.clearBuffer(buffers.psi);
+  enc.clearBuffer(buffers.causticPrev);
+  enc.clearBuffer(buffers.lightPrev);
+  clearEffects();
+  encodeContainerBuild(enc, buffers, sandN, s, n, run);
+  encodeDensity();
+}

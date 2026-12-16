@@ -22,7 +22,7 @@ import { add, approach, clamp, cross, dot, len, mul, norm as normVec, rotate, sm
 import { Crown } from './clownShape';
 import { buildClownSpine, straightenClownBody, updateClownEyes } from './clownMotion';
 import { updateClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
-import { aroundCrown, globeToSim, pickClownSpot, planClownSwim } from './clownSpots';
+import { aroundCrown, buildClownProbePoints, globeToSim, pickClownSpot, planClownSwim, summarizeClownWater } from './clownSpots';
 
 export { Crown, type Vec3 };
 
@@ -249,16 +249,7 @@ export class Clownfish implements Feeder {
 
   /** Probe points (sim frame, CLOWN_PROBES): its body, above its head and back, ahead. */
   probePoints(): Float32Array {
-    const out = new Float32Array(CLOWN_PROBES * 4);
-    const s = this.spine;
-    const h = this.facing;
-    const k = this.LB;
-    const pts: Vec3[] = [s[0], s[5], s[10], add(s[0], mul(this.up, 0.5 * k)), add(s[5], mul(this.up, 0.6 * k)), add(s[0], mul(h, 0.5 * k)), add(s[0], mul(h, k))];
-    for (let i = 0; i < CLOWN_PROBES; i++) {
-      const p = pts[Math.min(i, pts.length - 1)];
-      out.set([p[0], p[1], p[2], 0], 4 * i);
-    }
-    return out;
+    return buildClownProbePoints(CLOWN_PROBES, this.spine, this.facing, this.up, this.LB);
   }
 
   /**
@@ -276,20 +267,7 @@ export class Clownfish implements Feeder {
     const TL = this.TL;
 
     // --- what it feels: the water (carrying it when out), the air, a fright --------------------
-    let wet = 0;
-    const u: Vec3 = [0, 0, 0];
-    if (probes) {
-      for (let k = 0; k < 3; k++) {
-        if (probes[4 * k + 3] > env.iso) {
-          wet++;
-          for (let a = 0; a < 3; a++) u[a] += probes[4 * k + a];
-        }
-      }
-    }
-    const water: Vec3 = wet > 0 ? mul(u, 1 / wet) : [0, 0, 0];
-    const airAbove = probes ? clamp(1 - Math.min(probes[4 * 3 + 3], probes[4 * 4 + 3]) / env.iso, 0, 1) : 0;
-    const rush = env.flow ? Math.hypot(env.flow[0], env.flow[1], env.flow[2]) : 0;
-    const startled = env.handled || rush > RUSH || airAbove > 0.2;
+    const { water, airAbove, startled } = summarizeClownWater(probes, env.iso, env.flow, env.handled, RUSH);
 
     // --- what it does next ----------------------------------------------------------------------
     this.timer -= dt;
