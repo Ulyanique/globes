@@ -40,6 +40,9 @@ export class AppShell {
   private readonly cursor: Cursor | null;
   /** An action asked for while the globe was moving: it runs when the move ends. */
   private pending: (() => void) | null = null;
+  /** Target globe of the move currently in flight, and of any queued switch. */
+  private movingTo: number | null = null;
+  private queued: number | null = null;
   private lastFrame = performance.now();
 
   constructor(
@@ -98,6 +101,7 @@ export class AppShell {
   start(): void {
     this.ui.ready();
     this.ui.setMode('gallery');
+    this.movingTo = this.index;
     this.run(() => undefined, (done) => this.controller?.glideTo(0, ENTRANCE_SECONDS, done));
   }
 
@@ -118,8 +122,20 @@ export class AppShell {
 
   select(i: number): void {
     const c = this.controller;
-    if (!c || i === this.index || i < 0 || i >= GLOBES.length || this.ui.mode !== 'gallery') return;
+    if (!c || i < 0 || i >= GLOBES.length || this.ui.mode !== 'gallery') return;
+    if (c.moving) {
+      if (i === this.movingTo) {
+        this.queued = null;
+        this.pending = null;
+      } else {
+        this.queued = i;
+        this.pending = () => this.select(i);
+      }
+      return;
+    }
+    if (i === this.index) return;
     const dir: -1 | 1 = i > this.index ? -1 : 1; // onward: the globe leaves to the left
+    this.movingTo = i;
     this.run(
       () => this.select(i),
       (done) => {
@@ -166,7 +182,9 @@ export class AppShell {
       return;
     }
     start(() => {
+      this.movingTo = null;
       const next = this.pending;
+      this.queued = null;
       this.pending = null;
       next?.();
     });
@@ -199,8 +217,9 @@ export class AppShell {
 
   private onKey = (e: KeyboardEvent): void => {
     if (this.ui.mode !== 'gallery' || e.altKey || e.ctrlKey || e.metaKey) return;
-    if (e.key === 'ArrowRight') this.select(this.ui.activeIndex + 1);
-    else if (e.key === 'ArrowLeft') this.select(this.ui.activeIndex - 1);
+    const base = this.queued ?? this.ui.activeIndex;
+    if (e.key === 'ArrowRight') this.select(base + 1);
+    else if (e.key === 'ArrowLeft') this.select(base - 1);
     else return;
     e.preventDefault();
   };

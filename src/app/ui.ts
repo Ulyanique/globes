@@ -154,8 +154,8 @@ export class AppUI {
     t.style.setProperty('--turn', `${-outline.angle}rad`); // (its art and label stay upright)
   }
 
-  toast(html: string, ms = 3200): void {
-    this.toastEl.innerHTML = html;
+  toast(message: string, ms = 3200): void {
+    this.toastEl.textContent = message;
     this.toastEl.classList.add('is-on');
     window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove('is-on'), ms);

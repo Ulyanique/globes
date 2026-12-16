@@ -171,12 +171,15 @@ export function applyUrlOverrides(cfg: SimConfig): SimConfig {
   const q = new URLSearchParams(location.search);
   const num = (key: string) => {
     const v = q.get(key);
-    return v === null || v === '' || Number.isNaN(Number(v)) ? undefined : Number(v);
+    if (v === null || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
   };
   const out = { ...cfg };
   const res = num('res');
   if (res !== undefined) out.gridRes = Math.max(16, Math.round(res / 2) * 2);
-  out.particlesPerCell = num('ppc') ?? out.particlesPerCell;
+  const ppc = num('ppc');
+  if (ppc !== undefined) out.particlesPerCell = Math.max(1, ppc);
   out.pressureIterations = num('iters') ?? out.pressureIterations;
   out.flipRatio = num('flip') ?? out.flipRatio;
   out.fillFraction = num('fill') ?? out.fillFraction;

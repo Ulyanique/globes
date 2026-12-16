@@ -12,7 +12,7 @@ const useDist = app.isPackaged || process.env.GLOBES_DIST === '1';
 const preload = path.join(root, 'electron', 'preload.cjs');
 
 /** Globes that can go on the desktop (the page asks by id). */
-const DESKTOP_GLOBES = new Set(['water', 'koi', 'kelp']);
+const DESKTOP_GLOBES = new Set(['water', 'koi', 'kelp', 'reef', 'foam']);
 /** Size of a globe on the desktop (its window), in pixels. */
 const DESKTOP_SIZE = { width: 460, height: 460 };
 

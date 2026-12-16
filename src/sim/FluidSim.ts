@@ -536,6 +536,8 @@ export class FluidSim {
     enc.clearBuffer(b.vel);
     enc.clearBuffer(b.affine);
     enc.clearBuffer(b.psi);
+    enc.clearBuffer(b.causticPrev);
+    enc.clearBuffer(b.lightPrev);
     this.whitewater.clear(enc);
     this.splash.clear(enc);
     const rock = enc.beginComputePass({ label: 'container geometry' });
@@ -790,7 +792,15 @@ export class FluidSim {
   /** Dev: time every compute pass on the GPU (timestamp queries); 'fine', each stage of the
    *  solver's substeps too. */
   setProfiling(on: boolean | 'fine'): void {
-    if (!on) { this.prof = null; return; }
+    if (!on) {
+      if (this.prof) {
+        this.prof.set.destroy();
+        this.prof.resolve.destroy();
+        this.prof.staging.destroy();
+        this.prof = null;
+      }
+      return;
+    }
     if (this.prof) { this.prof.fine = on === 'fine'; return; }
     if (!this.device.features.has('timestamp-query')) return;
     this.prof = {

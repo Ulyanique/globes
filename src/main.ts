@@ -393,7 +393,7 @@ async function startDesktop(stage: HTMLElement, params: URLSearchParams, host: D
   const mapping = new DeskMapping(desk, params.has('deskDepth') ? Number(params.get('deskDepth')) : undefined);
   stage.addEventListener('contextmenu', (e) => {
     e.preventDefault();
-    void host.showDesktopMenu(id);
+    void host.showDesktopMenu(entry.id);
   });
   run(world, params, {
     beforeRender: () => {
