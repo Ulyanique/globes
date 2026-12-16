@@ -123,8 +123,23 @@ export class GlobeController {
     canvas.addEventListener('pointerup', this.onPointerUp);
     canvas.addEventListener('pointercancel', this.onPointerUp);
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('contextmenu', this.onContextMenu);
   }
+
+  dispose(): void {
+    this.endGrab();
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.canvas.style.cursor = '';
+  }
+
+  private onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
 
   /** Puts the globe at stage position x, and the camera at pan, at once (no motion felt). */
   placeAt(x: number, pan = 0): void {

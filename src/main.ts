@@ -82,6 +82,13 @@ interface WorldOptions {
   desk: THREE.Texture | null;
 }
 
+/** Parses a positive finite numeric query parameter, returning fallback otherwise. */
+function positiveParam(raw: string | null, fallback: number): number {
+  if (raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 /** The globe, its water and its koi, drawn into the stage. */
 async function createWorld(stage: HTMLElement, params: URLSearchParams, o: WorldOptions) {
   const device = await createDevice();
@@ -158,7 +165,7 @@ async function createWorld(stage: HTMLElement, params: URLSearchParams, o: World
   new ResizeObserver(fit).observe(stage);
 
   // ?aa=1 traces one ray per pixel instead of four (cheaper, aliased waterline).
-  const samples = Number(params.get('aa') ?? (LITE ? 1 : 4));
+  const samples = positiveParam(params.get('aa'), LITE ? 1 : 4);
   const globe = new GlobeView(sim, o.globe, o.light, koi.texture, samples, ocean ? { ocean: ocean.map.texture } : { desktop: o.desk! }, kelp, reef, clowns.texture, GLOBES.find((g) => g.reef)?.clarity, GLOBES.find((g) => g.foam)?.waterColour);
   scene.add(globe.mesh);
   // Before the first frame, behind the splash: the water settles, and meanwhile every globe's
@@ -356,7 +363,9 @@ async function startApp(stage: HTMLElement, params: URLSearchParams, host: Deskt
     });
   } catch (err) {
     console.error(err);
-    shell.ui.fail(err instanceof Error ? err.message : String(err));
+    const raw = err instanceof Error ? err.message : String(err);
+    const hint = /webgpu/i.test(raw) ? ' Try a recent Chromium-based browser or the Globes desktop app.' : '';
+    shell.ui.fail(raw + hint);
   }
 }
 
@@ -377,7 +386,7 @@ async function startDesktop(stage: HTMLElement, params: URLSearchParams, host: D
   const fov = (FOV * Math.PI) / 180;
   const distance = 1 / Math.sin(Math.atan(DESKTOP_FILL * Math.tan(fov / 2)));
   // ?deskClarity=<k>: scales the water's absorption on the desktop (tuning).
-  const clarity = Number(params.get('deskClarity') ?? DESKTOP_WATER_CLARITY);
+  const clarity = positiveParam(params.get('deskClarity'), DESKTOP_WATER_CLARITY);
   const world = await createWorld(stage, params, {
     start: entry,
     alpha: true,
@@ -390,7 +399,8 @@ async function startDesktop(stage: HTMLElement, params: URLSearchParams, host: D
   world.controller.placeAt(0);
 
   // ?deskDepth=<radii>: how far behind the globe the desktop lies (tuning).
-  const mapping = new DeskMapping(desk, params.has('deskDepth') ? Number(params.get('deskDepth')) : undefined);
+  const deskDepth = params.has('deskDepth') ? positiveParam(params.get('deskDepth'), NaN) : NaN;
+  const mapping = new DeskMapping(desk, Number.isFinite(deskDepth) ? deskDepth : undefined);
   stage.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     void host.showDesktopMenu(entry.id);
@@ -409,7 +419,13 @@ const stage = document.getElementById('stage') as HTMLElement;
 const host = (window as unknown as { globesHost?: DesktopHost & DesktopHostApi }).globesHost ?? null;
 
 if (params.get('mode') === 'desktop' && host) {
-  startDesktop(stage, params, host).catch((err: unknown) => console.error('[globes] desktop globe failed:', err));
+  startDesktop(stage, params, host).catch((err: unknown) => {
+    console.error('[globes] desktop globe failed:', err);
+    const el = document.createElement('div');
+    el.className = 'globes-error';
+    el.textContent = err instanceof Error ? err.message : String(err);
+    stage.replaceChildren(el);
+  });
 } else {
   void startApp(stage, params, host);
 }

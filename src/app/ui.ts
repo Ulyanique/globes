@@ -180,5 +180,7 @@ export class AppUI {
     this.prevBtn.disabled = index <= 0;
     this.nextBtn.disabled = index >= GLOBES.length - 1;
     this.desktopBtn.hidden = !!e.comingSoon || !this.desktop;
+    const art = this.teaser.querySelector('.teaser-art');
+    if (art && 'style' in art) (art as SVGElement).style.display = e.kelp ? '' : 'none';
   }
 }

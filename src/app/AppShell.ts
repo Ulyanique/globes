@@ -57,16 +57,18 @@ export class AppShell {
       ? new Cursor({ overGlobe: (x, y) => this.overGlobe(x, y), holding: () => !!this.controller?.holding, turning: () => !!this.controller?.turning })
       : null;
     window.addEventListener('keydown', this.onKey);
-    stage.addEventListener('pointerdown', (e) => {
-      const p = this.toStage(e);
-      this.specks?.puff(p.x, p.y);
-    });
+    stage.addEventListener('pointerdown', this.onStageDown);
     // The pointer stirs the water as it passes over the stage.
-    stage.addEventListener('pointermove', (e) => {
-      const p = this.toStage(e);
-      this.specks?.pointer(p.x, p.y);
-    });
-    stage.addEventListener('pointerleave', () => this.specks?.pointerOut());
+    stage.addEventListener('pointermove', this.onStageMove);
+    stage.addEventListener('pointerleave', this.onStageLeave);
+  }
+
+  dispose(): void {
+    window.removeEventListener('keydown', this.onKey);
+    this.stage.removeEventListener('pointerdown', this.onStageDown);
+    this.stage.removeEventListener('pointermove', this.onStageMove);
+    this.stage.removeEventListener('pointerleave', this.onStageLeave);
+    this.cursor?.dispose();
   }
 
   /** The globe to show first: ?globe=<id>, else the last one viewed, else the first. */
@@ -214,6 +216,20 @@ export class AppShell {
       // (Nowhere to remember it: start on the first globe next time.)
     }
   }
+
+  private onStageDown = (e: PointerEvent): void => {
+    const p = this.toStage(e);
+    this.specks?.puff(p.x, p.y);
+  };
+
+  private onStageMove = (e: PointerEvent): void => {
+    const p = this.toStage(e);
+    this.specks?.pointer(p.x, p.y);
+  };
+
+  private onStageLeave = (): void => {
+    this.specks?.pointerOut();
+  };
 
   private onKey = (e: KeyboardEvent): void => {
     if (this.ui.mode !== 'gallery' || e.altKey || e.ctrlKey || e.metaKey) return;

@@ -487,7 +487,14 @@ html.custom-cursor * {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .toast {
+  .ui,
+  .toast,
+  .splash,
+  .cursor,
+  .cursor-core,
+  .cursor-circle,
+  .cursor-tilt,
+  .cursor-spin {
     transition-duration: 0.01s;
   }
   .splash-bar::after {

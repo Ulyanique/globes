@@ -1247,11 +1247,17 @@ export class FluidSim {
   }
 
   /** What the photon tracer reads for the kelp's shadow (a 1-voxel stand-in without a forest). */
+  private emptyShadeTex: GPUTexture | null = null;
   private kelpShadeView(): GPUTextureView {
     if (this.kelp) return this.kelp.shadeTexture.createView();
-    return this.device
-      .createTexture({ label: 'no kelp', dimension: '3d', size: [1, 1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
-      .createView();
+    this.emptyShadeTex ??= this.device.createTexture({
+      label: 'no kelp',
+      dimension: '3d',
+      size: [1, 1, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING,
+    });
+    return this.emptyShadeTex.createView();
   }
 
   private async createKernel(
