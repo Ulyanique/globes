@@ -345,10 +345,32 @@ function run(world: World, params: URLSearchParams, hooks: { beforeRender?: () =
   }
 }
 
+/** Shows a full-stage error message over or in place of the WebGPU canvas. */
+function showError(stage: HTMLElement, message: string): void {
+  const el = document.createElement('div');
+  el.className = 'globes-error';
+  el.textContent = message;
+  stage.replaceChildren(el);
+}
+
+/** Handles GPU device loss events dispatched by createDevice(). */
+function deviceLostMessage(event: Event): { retrying: boolean; message: string } {
+  const retrying = !(event instanceof CustomEvent && event.detail?.retrying === false);
+  return {
+    retrying,
+    message: retrying ? 'Graphics context was lost — reloading…' : 'The GPU stopped responding. Please reload or restart the app.',
+  };
+}
+
 /** The app: the collection, one globe at a time. */
 async function startApp(stage: HTMLElement, params: URLSearchParams, host: DesktopHost | null): Promise<void> {
   const start = AppShell.startIndex(params);
   const shell = new AppShell(stage, host, start);
+  window.addEventListener('globes-device-lost', (event) => {
+    const { retrying, message } = deviceLostMessage(event);
+    if (retrying) shell.ui.toast(message, 2000);
+    else showError(stage, message);
+  });
   if (import.meta.env.DEV) Object.assign(window, { __globes: { shell } });
   try {
     const world = await createWorld(stage, params, { start: GLOBES[start], alpha: false, light: lightConfig, globe: globeConfig, desk: null });
@@ -381,7 +403,11 @@ async function startDesktop(stage: HTMLElement, params: URLSearchParams, host: D
   // screenshot of the page alone, that the globe's view of it lines up).
   if (params.has('debugbg')) {
     stage.style.background = `url(${await desk.url()}) ${desk.crop.x - info.window.x}px ${desk.crop.y - info.window.y}px / ${desk.crop.width}px ${desk.crop.height}px no-repeat`;
+    window.addEventListener('pagehide', () => desk.revokeUrl(), { once: true });
   }
+  window.addEventListener('globes-device-lost', (event) => {
+    showError(stage, deviceLostMessage(event).message);
+  });
 
   const fov = (FOV * Math.PI) / 180;
   const distance = 1 / Math.sin(Math.atan(DESKTOP_FILL * Math.tan(fov / 2)));
@@ -421,10 +447,7 @@ const host = (window as unknown as { globesHost?: DesktopHost & DesktopHostApi }
 if (params.get('mode') === 'desktop' && host) {
   startDesktop(stage, params, host).catch((err: unknown) => {
     console.error('[globes] desktop globe failed:', err);
-    const el = document.createElement('div');
-    el.className = 'globes-error';
-    el.textContent = err instanceof Error ? err.message : String(err);
-    stage.replaceChildren(el);
+    showError(stage, err instanceof Error ? err.message : String(err));
   });
 } else {
   void startApp(stage, params, host);

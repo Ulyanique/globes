@@ -360,6 +360,20 @@ body {
   color: var(--ink-2);
 }
 
+.globes-error {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 4cqh;
+  font-size: 1.6cqh;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--ink-2);
+  background: rgba(6, 12, 18, 0.88);
+}
+
 /* ------------------------------------------------------------------ the pointer (cursor.ts) */
 
 html.custom-cursor,

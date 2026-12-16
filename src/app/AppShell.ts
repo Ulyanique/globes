@@ -233,6 +233,9 @@ export class AppShell {
 
   private onKey = (e: KeyboardEvent): void => {
     if (this.ui.mode !== 'gallery' || e.altKey || e.ctrlKey || e.metaKey) return;
+    const target = e.target as { tagName?: string; isContentEditable?: boolean } | null;
+    const tag = target?.tagName?.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
     const base = this.queued ?? this.ui.activeIndex;
     if (e.key === 'ArrowRight') this.select(base + 1);
     else if (e.key === 'ArrowLeft') this.select(base - 1);

@@ -532,8 +532,8 @@ export class GlobeController {
   }
 
   private onWheel = (e: WheelEvent): void => {
-    e.preventDefault();
     if (!this.zoomEnabled) return;
+    e.preventDefault();
     const scale = e.deltaMode === 1 ? 0.04 : e.deltaMode === 2 ? 0.8 : 0.0012;
     this.zoomBy(Math.exp(e.deltaY * scale));
   };

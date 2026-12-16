@@ -157,6 +157,23 @@ describe('AppShell', () => {
       assert.equal(shell.ui.activeIndex, 3);
       assert.equal(controller.moving, false);
 
+      // Editable/input targets must not hijack arrow keys.
+      let prevented = 0;
+      const pressOn = (key, target) =>
+        shell.onKey({ key, target, altKey: false, ctrlKey: false, metaKey: false, preventDefault() { prevented++; } });
+      for (const target of [
+        { tagName: 'INPUT' },
+        { tagName: 'textarea' },
+        { tagName: 'SELECT' },
+        { tagName: 'DIV', isContentEditable: true },
+      ]) {
+        pressOn('ArrowLeft', target);
+        pressOn('ArrowRight', target);
+      }
+      assert.equal(prevented, 0, 'arrow keys inside editable controls must not call preventDefault');
+      assert.equal(shell.ui.activeIndex, 3);
+      assert.equal(controller.moving, false);
+
       shell.dispose();
       assert.equal(winListeners.size, 0, 'dispose must remove window listeners');
       assert.equal(stageListeners.size, 0, 'dispose must remove stage listeners');

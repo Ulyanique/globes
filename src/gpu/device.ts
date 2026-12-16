@@ -71,6 +71,7 @@ function recover(): void {
   times = times.filter((t) => now - t < 60_000);
   if (times.length >= 3) {
     console.error('[globes] the GPU keeps failing; not starting again');
+    window.dispatchEvent(new CustomEvent('globes-device-lost', { detail: { retrying: false } }));
     return;
   }
   try {
@@ -78,6 +79,6 @@ function recover(): void {
   } catch {
     // (Without storage it still comes back, only without the limit.)
   }
-  window.dispatchEvent(new Event('globes-device-lost'));
+  window.dispatchEvent(new CustomEvent('globes-device-lost', { detail: { retrying: true } }));
   setTimeout(() => location.reload(), 500);
 }
