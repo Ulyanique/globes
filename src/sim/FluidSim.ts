@@ -5,7 +5,7 @@ import type { GlobeConfig, LightConfig, SimConfig } from '../config';
 import type { KoiSense } from '../fish/Koi';
 import type { KelpForest } from '../kelp/KelpForest';
 import type { Reef } from '../reef/Reef';
-import { Foam, FOAM_CTRL_QUEUE } from './Foam';
+import { Foam } from './Foam';
 import { Splash } from './Splash';
 import { hasRayTracing } from '../rt/rt';
 import { RtScene } from '../rt/RtScene';
@@ -16,7 +16,6 @@ import {
   computeBackRotation,
   computeSubsteps,
   faceGroups,
-  particleGroups,
   redBlackGroups,
   sandGroups,
   type Dispatch,
@@ -26,32 +25,26 @@ import {
   PARAMS_SIZE,
   PARTICLE_FLOATS,
   PROBES,
-  SORT_BLOCK,
   SURFACE_ISO,
   writeSimParams,
   type Rotation,
   type Vec3,
 } from './fluid/params';
-import {
-  encodeCausticsPass,
-  encodeClownBakePass,
-  encodeDensityPass,
-  encodeKelpBuildPass,
-  encodeKoiBakePass,
-  encodeReefBuildPass,
-  encodeRtPass,
-  type PassRunner,
-} from './fluid/passes';
+import { encodeDensityPass } from './fluid/passes';
 import { GpuProfiler } from './fluid/profiler';
 import { encodeFluidReadback, startFluidReadback } from './fluid/readback';
 import { computeSeedPlan, fillHeight, type SeedDomain, type SeedPlan } from './fluid/seed';
+import {
+  encodeFlipSubstep,
+  encodeFrameTail,
+  encodeSandAndContainer,
+  type SubstepContext,
+} from './fluid/substep';
 import { createSimTextures } from './fluid/textures';
 
 export { fillHeight, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 };
 
 const IDENTITY: Rotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-/** The particles are sorted again once the fastest may have gone this many cells. */
-const SORT_DRIFT = 1;
 
 export class FluidSim {
   readonly device: GPUDevice;
@@ -420,9 +413,6 @@ export class FluidSim {
     this.globeRotation.set(Array.from({ length: 9 }, (_, k) => rotation[k]));
 
     const b = this.buffers;
-    const pg = this.particleGroups();
-    const fg = this.faceGroups();
-    const cg = this.cellGroups();
     const kelp = this.kelp?.active ? this.kelp : null;
     if (kelp) kelp.update(frameDt, rotation);
     const reef = this.reef?.active ? this.reef : null;
@@ -434,142 +424,42 @@ export class FluidSim {
       const enc = this.device.createCommandEncoder({ label: 'sim substep' });
       enc.clearBuffer(b.accum);
       enc.clearBuffer(b.cellCount);
-      if (i === 0) enc.clearBuffer(b.stats);
-
       if (i === 0) {
-        // Once per frame: carry the sand round with the glass, let it creep, then rebuild the
-        // container the water sees (glass + sand bed).
+        enc.clearBuffer(b.stats);
         const turned = Math.abs(this.back[0] - 1) + Math.abs(this.back[4] - 1) + Math.abs(this.back[8] - 1) > 1e-9;
-        enc.clearBuffer(b.sandSum);
-        // (The rock, where the globe's turn has carried it; the sand on it goes round with it.)
-        enc.copyBufferToBuffer(b.rockTop, 0, b.rockPrev, 0, b.rockTop.size);
-        const geo = this.profiler.beginPass(enc, 'sand + container');
-        this.run(geo, 'rockBed', this.sandGroups());
-        if (turned) {
-          this.run(geo, 'sandRotate', this.sandGroups());
-          this.run(geo, 'sandScale', this.sandGroups());
-        }
-        for (let k = 0; k < cfg.sandSubsteps; k++) {
-          this.run(geo, 'sandFlux', this.sandGroups());
-          this.run(geo, 'sandApply', this.sandGroups());
-        }
-        this.run(geo, 'sandSurface', this.sandGroups());
-        this.run(geo, 'sandExtend', this.sandGroups());
-        this.run(geo, 'solidFaces', fg);
-        this.run(geo, 'initCells', cg);
-        geo.end();
+        encodeSandAndContainer(this.substepContext(), enc, turned, cfg.sandSubsteps);
       }
 
-      // (cellPrep flags the pressure solve's tiles that hold water.)
-      enc.clearBuffer(b.pressureTiles);
-      let pass = this.profiler.beginPass(enc, 'flip substep');
-      // (Dev, fine profiling: each stage in a timed pass of its own.)
-      const stage = (label: string): void => {
-        if (!this.profiler.fine) return;
-        pass.end();
-        pass = this.profiler.beginPass(enc, label);
-      };
-      stage('p2g');
-      if (this.sorted) {
-        const nb = Math.ceil(this.n / SORT_BLOCK);
-        this.run(pass, 'p2gBlock', [nb, nb, nb], this.cur);
-      } else {
-        this.run(pass, 'p2g', pg, this.cur);
-      }
-      stage('grid update');
-      this.run(pass, 'gridUpdate', fg);
-      stage('classify');
-      this.run(pass, 'cellClassify', cg);
-      stage('cell prep');
-      this.run(pass, 'cellPrep', cg);
-      stage('pressure');
-      const rb = this.redBlackGroups();
-      for (let it = 0; it < cfg.pressureIterations; it++) {
-        this.run(pass, 'pressureRed', rb);
-        this.run(pass, 'pressureBlack', rb);
-      }
-      stage('project');
-      this.run(pass, 'project', fg);
-      stage('extrapolate');
-      this.run(pass, 'extrapolate', fg);
-      stage('constrain');
-      this.run(pass, 'constrain', fg);
-      // The particles sorted by where they now are, for the transfers and the splat to come, once
-      // they may have strayed from their blocks by a cell (out of the blocks' regions in p2g.wgsl
-      // and splat.wgsl, where they cost several times as much). (g2p takes their keys.)
-      this.drift += speed * sdt;
-      const sortNow = !this.sorted || this.drift > SORT_DRIFT * this.h;
-      stage('g2p');
-      this.run(pass, (this.foaming || this.splashing ? 'g2pShed' : 'g2p') + (sortNow ? 'Keys' : ''), pg, this.cur);
-      if (sortNow) {
-        stage('sort scan');
-        const sg = Math.ceil(Math.ceil(this.n / SORT_BLOCK) ** 3 / 256);
-        this.run(pass, 'sortScanBlocks', [sg, 1, 1], this.cur);
-        this.run(pass, 'sortScanGroups', [1, 1, 1], this.cur);
-        this.run(pass, 'sortScanAdd', [sg, 1, 1], this.cur);
-        stage('sort scatter');
-        this.run(pass, 'sortScatter', pg, this.cur);
-        this.cur = 1 - this.cur;
-        this.sorted = true;
-        this.drift = 0;
-      }
-      if (kelp) {
-        // The kelp, carried by the water's new flow.
-        const d = kelp.data;
-        this.run(pass, 'kelpPredict', [Math.ceil(d.nodeCount / 64), 1, 1]);
-        this.run(pass, 'kelpStipes', [Math.ceil(d.stipeCount / 32), 1, 1]);
-        this.run(pass, 'kelpBlades', [Math.ceil(d.bladeCount / 64), 1, 1]);
-      }
-      if (reef) {
-        // The anemone's tentacles, likewise.
-        const d = reef.data;
-        this.run(pass, 'reefPredict', [Math.ceil(d.nodeCount / 64), 1, 1]);
-        this.run(pass, 'reefTentacles', [Math.ceil(d.tentacleCount / 64), 1, 1]);
-      }
-      pass.end();
+      const next = encodeFlipSubstep(this.substepContext(), enc, {
+        pressureIterations: cfg.pressureIterations,
+        speed,
+        sdt,
+        drift: this.drift,
+        shed: this.foaming || this.splashing,
+        kelp,
+        reef,
+      });
+      this.cur = next.cur;
+      this.sorted = next.sorted;
+      this.drift = next.drift;
 
-      // Rebuild the density field from the new positions: it is both the rendered water and
-      // the free surface the next substep's pressure solve sees.
-      this.encodeDensity(enc, i === steps - 1);
-      if (i === steps - 1 && this.koiVisible) this.encodeKoiBake(enc);
-      if (i === steps - 1 && reef && this.clownPose) this.encodeClownBake(enc);
-      if (i === steps - 1 && !this.devSkip.includes('frame')) {
-        // Once per frame: even out the particles a little (see shift.wgsl), and sample the
-        // water for the koi.
-        enc.clearBuffer(b.centroidAcc);
-        const sp = this.profiler.beginPass(enc, 'shift + probes');
-        // (Every other frame, at twice the strength: it is a slow regulariser.)
-        if (cfg.particleShift > 0 && this.frameIndex % 2 === 0) this.run(sp, 'shift', this.particleGroups(), this.cur);
-        this.run(sp, 'probe', [1, 1, 1]);
-        this.run(sp, 'centroid', this.particleGroups(), this.cur);
-        sp.end();
-        // The motes drift with the water; bin them for the renderer.
-        enc.clearBuffer(b.moteCount);
-        const mp = this.profiler.beginPass(enc, 'motes');
-        const mg = Math.ceil(this.moteCount / 64);
-        this.run(mp, 'motesUpdate', [mg, 1, 1]);
-        this.run(mp, 'motesGrid', [mg, 1, 1]);
-        const cg4 = Math.ceil(this.moteN / 4);
-        this.run(mp, 'motesCount', [cg4, cg4, cg4]);
-        mp.end();
-        // The sea foam globe's bubbles and foam (before the photons, which its foam shades).
-        if (this.foaming) this.whitewater.encode(enc, frameDt, this.time, (e, label) => this.profiler.beginPass(e, label));
-        // Every globe's splash (it takes its share of the queue after the foam), and the queue
-        // emptied for the next frame.
-        if (this.splashing) this.splash.encode(enc, frameDt, this.time, (e, label) => this.profiler.beginPass(e, label));
-        enc.clearBuffer(this.whitewater.ctrl, FOAM_CTRL_QUEUE * 4, 4);
-        if (kelp) this.encodeKelpBuild(enc);
-        if (reef) this.encodeReefBuild(enc);
-        if (this.rt && !this.devSkip.includes('rt')) {
-          // (While the water churns the renderer traces in software, and the regions only tell
-          // when to go back to the hardware: then every eighth frame.)
-          if (this.rt.tracing || this.frameIndex % 8 === 0) this.encodeRt(enc, !!(kelp || reef));
-          else this.rt.current = false;
-        }
-        if (!this.devSkip.includes('caustics')) this.encodeCaustics(enc);
-        this.encodeReadback(enc);
-        this.profiler.encode(enc);
-      }
+      encodeFrameTail(this.substepContext(), enc, i === steps - 1, {
+        frameDt,
+        time: this.time,
+        frameIndex: this.frameIndex,
+        particleShift: cfg.particleShift,
+        koiVisible: this.koiVisible,
+        hasClownPose: !!this.clownPose,
+        foaming: this.foaming,
+        splashing: this.splashing,
+        devSkip: this.devSkip,
+        whitewater: this.whitewater,
+        splash: this.splash,
+        kelp,
+        reef,
+        rt: this.rt,
+        encodeReadback: () => this.encodeReadback(enc),
+      });
       this.device.queue.submit([enc.finish()]);
     }
 
@@ -648,7 +538,7 @@ export class FluidSim {
         moteCount: this.moteCount,
         affineStrength: this.cfg.affineStrength,
         particlesPerCell: this.cfg.particlesPerCell,
-        pressureTiles: this.redBlackGroups().reduce((a, b) => a * b, 1),
+        pressureTiles: redBlackGroups(this.n).reduce((a, b) => a * b, 1),
       },
       plan,
     );
@@ -733,15 +623,20 @@ export class FluidSim {
     this.device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
   }
 
-  private passRunner(): PassRunner {
+  private substepContext(): SubstepContext {
     return {
       buffers: this.buffers,
       profiler: this.profiler,
       cur: this.cur,
       sorted: this.sorted,
       n: this.n,
+      s: this.s,
       renderN: this.renderN,
       renderScale: this.cfg.renderScale,
+      sandN: this.sandN,
+      moteN: this.moteN,
+      moteCount: this.moteCount,
+      h: this.h,
       particleCount: this.particleCount,
       causticRays: this.light.causticRays,
       causticN: this.causticN,
@@ -752,31 +647,7 @@ export class FluidSim {
 
   /** texture: into the 3D texture too (a frame's last substep, and new water). */
   private encodeDensity(enc: GPUCommandEncoder, texture = true): void {
-    encodeDensityPass(this.passRunner(), enc, texture);
-  }
-
-  private encodeKoiBake(enc: GPUCommandEncoder): void {
-    encodeKoiBakePass(this.passRunner(), enc);
-  }
-
-  private encodeClownBake(enc: GPUCommandEncoder): void {
-    encodeClownBakePass(this.passRunner(), enc);
-  }
-
-  private encodeKelpBuild(enc: GPUCommandEncoder): void {
-    encodeKelpBuildPass(this.passRunner(), enc, this.kelp!);
-  }
-
-  private encodeReefBuild(enc: GPUCommandEncoder): void {
-    encodeReefBuildPass(this.passRunner(), enc, this.reef!);
-  }
-
-  private encodeRt(enc: GPUCommandEncoder, edges: boolean): void {
-    encodeRtPass(this.passRunner(), enc, this.rt!, edges);
-  }
-
-  private encodeCaustics(enc: GPUCommandEncoder): void {
-    encodeCausticsPass(this.passRunner(), enc);
+    encodeDensityPass(this.substepContext(), enc, texture);
   }
 
   private encodeReadback(enc: GPUCommandEncoder): void {
@@ -800,14 +671,6 @@ export class FluidSim {
     pass.setPipeline(k.pipeline);
     pass.setBindGroup(0, k.bindGroups[set]);
     pass.dispatchWorkgroups(groups[0], groups[1], groups[2]);
-  }
-
-  private redBlackGroups(): Dispatch {
-    return redBlackGroups(this.n);
-  }
-
-  private particleGroups(): Dispatch {
-    return particleGroups(this.particleCount);
   }
 
   private faceGroups(): Dispatch {
