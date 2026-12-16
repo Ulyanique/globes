@@ -9,15 +9,13 @@ import { Foam } from './Foam';
 import { Splash } from './Splash';
 import { hasRayTracing } from '../rt/rt';
 import { RtScene } from '../rt/RtScene';
+import { encodeContainerBuild } from './fluid/container';
 import { createSimBuffers, type StagingSlot } from './fluid/buffers';
 import { readFluidDebugStats } from './fluid/debug';
 import {
-  cellGroups,
   computeBackRotation,
   computeSubsteps,
-  faceGroups,
   redBlackGroups,
-  sandGroups,
   type Dispatch,
 } from './fluid/dispatch';
 import { createSimKernels, type Kernel } from './fluid/kernels';
@@ -289,16 +287,7 @@ export class FluidSim {
     this.writeParams(1 / 120, [0, -this.cfg.gravity, 0], [0, 0, 0], IDENTITY, 1);
     const enc = this.device.createCommandEncoder({ label: 'sim init' });
     this.encodeSeed(enc, plan);
-    const pass = enc.beginComputePass({ label: 'container geometry' });
-    this.run(pass, 'rockBed', this.sandGroups());
-    pass.end();
-    enc.copyBufferToBuffer(this.buffers.rockTop, 0, this.buffers.rockPrev, 0, this.buffers.rockTop.size);
-    const bed = enc.beginComputePass({ label: 'container geometry' });
-    this.run(bed, 'sandSurface', this.sandGroups()); // publish the initial bed
-    this.run(bed, 'sandExtend', this.sandGroups());
-    this.run(bed, 'solidFaces', this.faceGroups());
-    this.run(bed, 'initCells', this.cellGroups());
-    bed.end();
+    encodeContainerBuild(enc, this.buffers, this.sandN, this.s, this.n, (p, name, g) => this.run(p, name, g));
     this.encodeDensity(enc);
     this.device.queue.submit([enc.finish()]);
 
@@ -349,16 +338,7 @@ export class FluidSim {
     enc.clearBuffer(b.lightPrev);
     this.whitewater.clear(enc);
     this.splash.clear(enc);
-    const rock = enc.beginComputePass({ label: 'container geometry' });
-    this.run(rock, 'rockBed', this.sandGroups());
-    rock.end();
-    enc.copyBufferToBuffer(b.rockTop, 0, b.rockPrev, 0, b.rockTop.size);
-    const pass = enc.beginComputePass({ label: 'container geometry' });
-    this.run(pass, 'sandSurface', this.sandGroups());
-    this.run(pass, 'sandExtend', this.sandGroups());
-    this.run(pass, 'solidFaces', this.faceGroups());
-    this.run(pass, 'initCells', this.cellGroups());
-    pass.end();
+    encodeContainerBuild(enc, b, this.sandN, this.s, this.n, (p, name, g) => this.run(p, name, g));
     this.encodeDensity(enc);
     q.submit([enc.finish()]);
     this.prevDt = 0;
@@ -671,17 +651,5 @@ export class FluidSim {
     pass.setPipeline(k.pipeline);
     pass.setBindGroup(0, k.bindGroups[set]);
     pass.dispatchWorkgroups(groups[0], groups[1], groups[2]);
-  }
-
-  private faceGroups(): Dispatch {
-    return faceGroups(this.s);
-  }
-
-  private cellGroups(): Dispatch {
-    return cellGroups(this.n);
-  }
-
-  private sandGroups(): Dispatch {
-    return sandGroups(this.sandN);
   }
 }

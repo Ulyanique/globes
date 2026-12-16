@@ -25,6 +25,7 @@ import commonWGSL from './shaders/common.wgsl?raw';
 import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import { applyCsvParams, parseNonNegParam } from './query';
 import { createFoamResources } from './foamBuffers';
+import { FOAM_KERNEL_ENTRIES, parseFoamStats, writeFoamUniform } from './foamParams';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import foamWGSL from './shaders/foam.wgsl?raw';
 
@@ -224,21 +225,7 @@ export class Foam {
     // (Each kernel's bindings, as it uses them.)
     const mipSets = Array.from({ length: MIPS - 1 }, (_, l) => ({ 21: mip(l + 1), 23: mip(l) }));
     const entries: [string, number[], Record<number, Resource>[]?][] = [
-      ['foamSurface', [0, 4, 17, 18, 19, 20]],
-      ['wwSpawn', [0, 1, 4, 6, 7, 9, 11, 12, 18, 19, 20]],
-      ['wwBubbles', [0, 2, 3, 4, 6, 7, 9, 10, 11, 12, 17, 18, 19, 20]],
-      ['wwBubbleSplat', [0, 5, 6, 10, 20]],
-      ['wwAeration', [5, 20, 22]],
-      ['wwPoolCommit', [6, 20]],
-      ['wwBoils', [0, 2, 6, 11, 12, 17, 18, 19, 20]],
-      ['wwBoilGrid', [6, 12, 13, 20]],
-      ['wwFoamMove', [0, 2, 6, 7, 8, 10, 11, 12, 13, 14, 17, 18, 19, 20]],
-      ['wwFoamCount', [6, 8, 15, 20]],
-      ['wwFoamScan', [14, 15, 20]],
-      ['wwFoamScatter', [6, 7, 8, 14, 16, 20]],
-      ['wwFoamCommit', [6, 14, 20]],
-      ['wwFoamMap', [0, 7, 14, 20, 21]],
-      ['wwFoamExport', [7, 14, 20, 24, 25]],
+      ...FOAM_KERNEL_ENTRIES,
       ['wwFoamMip', [21, 23], mipSets],
     ];
     const built = await Promise.all(entries.map(([name, used, groupSets]) => make(name, used, groupSets)));
@@ -246,43 +233,28 @@ export class Foam {
   }
 
   private writeUniform(dt: number, time: number): void {
-    const f = new Float32Array(this.u);
-    const u = new Uint32Array(this.u);
-    const r = this.radius;
-    const bin = BIN * this.m;
-    const boil = BOIL_CELL * this.m;
-    f[0] = dt;
-    f[1] = time % 4096;
-    u[2] = this.frame;
-    u[3] = this.cur;
-    f[4] = -r;
-    f[5] = -r;
-    f[6] = bin;
-    f[7] = 1 / bin;
-    u[8] = this.binN;
-    u[9] = this.binN;
-    u[10] = this.binN * this.binN + 1;
-    u[11] = this.binN * this.binN;
-    u[12] = FOAM_MAP_N;
-    f[13] = (2 * r) / FOAM_MAP_N;
-    f[14] = FOAM_MAP_N / (2 * r);
-    u[15] = SURF_N;
-    u[16] = FOAM_CAP;
-    u[17] = BUBBLE_CAP;
-    u[18] = BOIL_CAP;
-    f[19] = this.m;
-    u[20] = this.boilN;
-    u[21] = this.boilN;
-    f[22] = boil;
-    f[23] = 1 / boil;
-    f.set(this.knobs, 24);
-    u[32] = AERATION_N;
-    f[33] = (2 * r) / SURF_N;
-    f[34] = SURF_N / (2 * r);
-    f[35] = this.gravity;
-    f[36] = (2 * r) / AERATION_N;
-    u[37] = FOAM_QUEUE;
-    f[38] = this.boilChance;
+    writeFoamUniform(this.u, {
+      dt,
+      time,
+      frame: this.frame,
+      cur: this.cur,
+      radius: this.radius,
+      m: this.m,
+      binSize: BIN,
+      binN: this.binN,
+      boilCell: BOIL_CELL,
+      boilN: this.boilN,
+      mapN: FOAM_MAP_N,
+      surfN: SURF_N,
+      aerationN: AERATION_N,
+      foamCap: FOAM_CAP,
+      bubbleCap: BUBBLE_CAP,
+      boilCap: BOIL_CAP,
+      foamQueue: FOAM_QUEUE,
+      gravity: this.gravity,
+      boilChance: this.boilChance,
+      knobs: this.knobs,
+    });
     this.device.queue.writeBuffer(this.uniform, 0, this.u);
   }
 
@@ -370,21 +342,6 @@ export class Foam {
     const c = new Uint32Array(rd.getMappedRange().slice(0));
     rd.unmap();
     rd.destroy();
-    return {
-      foam: c[7],
-      bubbles: c[1 + next],
-      boils: c[5 + next],
-      queued: c[20],
-      droppedFoam: c[8],
-      droppedBubbles: c[9],
-      droppedBoils: c[11],
-      bubblesToFoam: c[12],
-      foamToBubbles: c[14],
-      boilsMade: c[15],
-      foamSpilled: c[16],
-      bubblesBurst: c[17],
-      foamFaded: c[18],
-      bubblesInAir: c[19],
-    };
+    return parseFoamStats(c, next);
   }
 }
