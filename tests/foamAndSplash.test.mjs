@@ -29,4 +29,62 @@ describe('Foam/Splash query parsing', () => {
       assert.deepEqual(drop, [0.5, 0.15, 3.3e-8, 0]);
     });
   });
+
+  it('foamParams packs uniforms, keeps kernel table intact, and parses stats offsets', async () => {
+    await withVite(async (load) => {
+      const { FOAM_KERNEL_ENTRIES, parseFoamStats, writeFoamUniform } = await load('/src/sim/foamParams.ts');
+      assert.equal(FOAM_KERNEL_ENTRIES.length, 15);
+      assert.ok(FOAM_KERNEL_ENTRIES.some(([name]) => name === 'wwFoamExport'));
+
+      const buf = new ArrayBuffer(40 * 4);
+      writeFoamUniform(buf, {
+        dt: 1 / 60,
+        time: 4098.5,
+        frame: 7,
+        cur: 1,
+        radius: 0.5,
+        m: 2,
+        binSize: 0.01,
+        binN: 50,
+        boilCell: 0.16,
+        boilN: 4,
+        mapN: 512,
+        surfN: 128,
+        aerationN: 64,
+        foamCap: 65536,
+        bubbleCap: 131072,
+        boilCap: 4096,
+        foamQueue: 16384,
+        gravity: 9.81,
+        boilChance: 0.03,
+        knobs: [1, 2, 3, 4, 5, 6, 7, 8],
+      });
+      const f = new Float32Array(buf);
+      const u = new Uint32Array(buf);
+      assert.equal(f[1], 2.5, 'time wraps modulo 4096');
+      assert.equal(u[2], 7);
+      assert.equal(u[3], 1);
+      assert.equal(f[4], -0.5);
+      assert.equal(u[10], 50 * 50 + 1);
+      assert.equal(u[11], 50 * 50);
+      assert.equal(f[24], 1);
+      assert.equal(f[31], 8);
+      assert.equal(u[32], 64);
+      assert.equal(u[37], 16384);
+      assert.equal(f[38], Math.fround(0.03));
+
+      const ctrl = new Uint32Array(32);
+      ctrl[7] = 11;
+      ctrl[1 + 1] = 22;
+      ctrl[5 + 1] = 33;
+      ctrl[20] = 44;
+      ctrl[19] = 55;
+      const stats = parseFoamStats(ctrl, 1);
+      assert.equal(stats.foam, 11);
+      assert.equal(stats.bubbles, 22);
+      assert.equal(stats.boils, 33);
+      assert.equal(stats.queued, 44);
+      assert.equal(stats.bubblesInAir, 55);
+    });
+  });
 });

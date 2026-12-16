@@ -87,4 +87,63 @@ describe('GlobeController', () => {
       assert.deepEqual(out.omega, [0.2, 0.3, 0.5]);
     });
   });
+
+  it('globeScreen and globeGlide handle projections, touch spread, and glide curves', async () => {
+    await withVite(async (load) => {
+      const THREE = await load('three/webgpu');
+      const { canvasPointerPos, computeGlobeScreenRadius, computeTouchSpread, projectWorldToScreen } = await load('/src/interaction/globeScreen.ts');
+      const { advanceGlobeGlide, minimumJerk, minimumJerkRate } = await load('/src/interaction/globeGlide.ts');
+
+      const canvas = { getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }) };
+      const p = canvasPointerPos(canvas, { clientX: 110, clientY: 120 }, new THREE.Vector2());
+      assert.deepEqual([p.x, p.y], [100, 100]);
+
+      const camera = new THREE.PerspectiveCamera(40, 800 / 600, 0.1, 100);
+      camera.position.set(0, 0, 5);
+      camera.updateMatrixWorld();
+      camera.updateProjectionMatrix();
+      const centerPx = projectWorldToScreen(new THREE.Vector3(0, 0, 0), camera, canvas, new THREE.Vector3(), new THREE.Vector2());
+      assert.ok(Math.abs(centerPx.x - 400) < 1e-4 && Math.abs(centerPx.y - 300) < 1e-4);
+      const radiusPx = computeGlobeScreenRadius(new THREE.Vector3(0, 0, 0), centerPx, 1, camera, canvas, new THREE.Vector3(), new THREE.Vector3());
+      assert.ok(radiusPx > 100 && radiusPx < 300);
+
+      const touches = new Map([[1, new THREE.Vector2(0, 0)], [2, new THREE.Vector2(3, 4)]]);
+      assert.equal(computeTouchSpread(touches), 5);
+      touches.delete(2);
+      assert.equal(computeTouchSpread(touches), 0);
+
+      assert.equal(minimumJerk(0), 0);
+      assert.equal(minimumJerk(1), 1);
+      assert.equal(minimumJerkRate(0), 0);
+      assert.equal(minimumJerkRate(1), 0);
+      let wrapped = 0;
+      let doneCalls = 0;
+      const glide = {
+        from: 0,
+        delta: 10,
+        panFrom: 0,
+        panDelta: 4,
+        seconds: 2,
+        t: 0,
+        wrap: -20,
+        panWrap: -8,
+        wrapped: false,
+        onWrap: () => { wrapped++; },
+        onDone: () => { doneCalls++; },
+      };
+      const mid = advanceGlobeGlide(glide, 1);
+      assert.equal(mid.done, false);
+      assert.equal(wrapped, 1);
+      assert.equal(mid.wrappedDelta, -8);
+      assert.ok(Math.abs(mid.stageX - (5 - 20)) < 1e-12);
+      assert.ok(Math.abs(mid.pan - (2 - 8)) < 1e-12);
+      assert.ok(mid.stageVel > 0);
+      const end = advanceGlobeGlide(glide, 1);
+      assert.equal(end.done, true);
+      assert.equal(doneCalls, 1);
+      assert.equal(end.stageX, 10 - 20);
+      assert.equal(end.pan, 4 - 8);
+      assert.equal(end.stageVel, 0);
+    });
+  });
 });

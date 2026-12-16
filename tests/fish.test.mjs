@@ -101,4 +101,74 @@ describe('shared math and fish helpers', () => {
       assert.equal(d[4 * (KOI_TEXEL.box + 3) + 3], 3);
     });
   });
+
+  it('clownSpots transforms coordinates, avoids partner spot, and plans swim loops', async () => {
+    await withVite(async (load) => {
+      const { aroundCrown, globeToSim, pickClownSpot, planClownSwim } = await load('/src/fish/clownSpots.ts');
+      const { mulberry32 } = await load('/src/math/random.ts');
+
+      // 90 deg rotation around Z in column-major 3x3: +x -> +y, +y -> -x.
+      const rotZ = [0, 1, 0, -1, 0, 0, 0, 0, 1];
+      assert.deepEqual(globeToSim(rotZ, [1, 0, 0]), [0, 1, 0]);
+      assert.deepEqual(globeToSim(rotZ, [0, 1, 0]), [-1, 0, 0]);
+
+      const crown = { foot: [0.1, -0.5, 0.2], height: () => 0.3 };
+      const pt = aroundCrown(crown, 0.2, 0, 0.1);
+      assert.ok(Math.abs(pt[0] - 0.3) < 1e-12 && Math.abs(pt[1] + 0.4) < 1e-12 && Math.abs(pt[2] - 0.2) < 1e-12);
+
+      const current = { rho: 0.1, theta: Math.PI / 2, yaw: 0, pitch: 0.4 };
+      const partner = { rho: 0.15, theta: Math.PI / 2, yaw: 0, pitch: 0.4 };
+      const rand = mulberry32(123);
+      const picked = pickClownSpot(current, partner, false, false, rand);
+      const d = Math.hypot(
+        picked.rho * Math.cos(picked.theta) - partner.rho * Math.cos(partner.theta),
+        picked.rho * Math.sin(picked.theta) - partner.rho * Math.sin(partner.theta),
+      );
+      assert.ok(d >= 0.12 || picked === current);
+
+      const path = planClownSwim(crown, Math.PI / 2, rand);
+      assert.ok(path.length >= 2 && path.length <= 4);
+      assert.ok(path.every((p) => p.every(Number.isFinite)));
+    });
+  });
+
+  it('koiSense summarizes water probes and steers away from glass, sand, and air', async () => {
+    await withVite(async (load) => {
+      const { computeKoiAvoidance, summarizeKoiSense } = await load('/src/fish/koiSense.ts');
+      const bodyProbes = [0, 1];
+      const spine = [[0, 0.1, 0], [0, 0.1, 0]];
+      const probes = new Float32Array(16 * 4);
+      const sand = new Float32Array(16).fill(-0.2);
+      // Probe 0 submerged, probe 1 dry, probe 6 in air above.
+      probes[0] = 0.4;
+      probes[3] = 1.0;
+      probes[4 + 3] = 0.0;
+      probes[4 * 6 + 3] = 0.0;
+      const sn = { probes, sand };
+
+      const reading = summarizeKoiSense(sn, spine, bodyProbes, 0.5);
+      assert.equal(reading.wet, 1);
+      assert.equal(reading.submerged, 0.5);
+      assert.ok(Math.abs(reading.uSum[0] - Math.fround(0.4)) < 1e-6);
+      assert.equal(reading.airAbove, 1);
+      assert.equal(reading.exposed, true);
+
+      const avoid = computeKoiAvoidance({
+        head: [0.95, 0.1, 0],
+        spine0Y: 0.1,
+        chain5: [0.7, 0.1, 0],
+        heading: [1, 0, 0],
+        speed: 0.2,
+        scale: 1,
+        radius: 1.0,
+        feeding: false,
+        foodPosY: null,
+        sn,
+        reading,
+        probes,
+      });
+      assert.ok(avoid[0] < 0, 'glass avoidance steers inward along -x');
+      assert.ok(avoid[1] < 0, 'overhead air steers downward along -y');
+    });
+  });
 });
