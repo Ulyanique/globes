@@ -16,19 +16,25 @@ import { OCEAN_SUN } from '../render/shaders';
 import { Currents } from './Currents';
 import { createSpeckVisual } from './speckMaterial';
 import {
+  SPECK_Z_FAR,
+  SPECK_Z_NEAR,
+  initSpeckTraits,
+  scatterSpecks,
+  writeSpeckSplat,
+} from './speckPhysics';
+import {
   MAX_SPREAD,
   TILE_X,
   TILE_Y,
   computeSpeckTile,
   createSpeckRng,
-  splatFootprint,
 } from './specksMath';
 
 /** The specks fill a box that tiles the water (world units; the globe's radius is 1), from just
  *  behind the globe back into the deep: wide and tall enough for a 16:9 view zoomed out its
  *  furthest. */
-const Z_NEAR = -1.3;
-const Z_FAR = -12;
+const Z_NEAR = SPECK_Z_NEAR;
+const Z_FAR = SPECK_Z_FAR;
 /** The depth (from the camera) at which the currents' speeds are reckoned (Currents.ts). */
 const CURRENT_DEPTH = 12;
 /** How quickly a speck takes up the water's motion (s): soon, being so light. */
@@ -125,31 +131,17 @@ export class Specks {
     this.wander = new Float32Array(3 * count);
     this.rot = new Float32Array(4 * count);
     this.spin = new Float32Array(3 * count);
-    this.radius = new Float32Array(count);
-    this.width = new Float32Array(count);
-    this.sink = new Float32Array(count);
-    this.albedo = new Float32Array(count);
-    this.shine = new Float32Array(count);
-    this.sharp = new Float32Array(count);
-    this.tumble = new Float32Array(count);
+    const traits = initSpeckTraits(count, this.rand);
+    this.radius = traits.radius;
+    this.width = traits.width;
+    this.sink = traits.sink;
+    this.albedo = traits.albedo;
+    this.shine = traits.shine;
+    this.sharp = traits.sharp;
+    this.tumble = traits.tumble;
     this.stageX = new Float32Array(count).fill(-1);
     this.stageY = new Float32Array(count);
     this.depth = new Float32Array(count);
-
-    for (let i = 0; i < count; i++) {
-      const fibre = this.rand() < 0.22;
-      // Mostly small flakes (log-uniform sizes, skewed small); a few longer, thinner fibres.
-      this.radius[i] = fibre ? 0.011 * Math.pow(1.9, this.rand()) : 0.0062 * Math.pow(2.2, this.rand() * this.rand());
-      this.width[i] = fibre ? 0.15 + 0.2 * this.rand() : 0.45 + 0.55 * this.rand();
-      // Nearly neutral: most sink a hair, a few rise a hair (world units/s).
-      this.sink[i] = 0.0035 + 0.0045 * (this.rand() + this.rand() - 1);
-      this.albedo[i] = 0.55 + 0.45 * this.rand();
-      // Nearly half are mica-bright and glint hard; the rest glint softly.
-      const mirror = this.rand() < 0.45;
-      this.shine[i] = mirror ? 0.7 + 0.3 * this.rand() : 0.08 * this.rand();
-      this.sharp[i] = mirror ? 90 + 260 * this.rand() : 30 + 60 * this.rand();
-      this.tumble[i] = 0.35 + 1.0 * this.rand();
-    }
 
     const vis = createSpeckVisual(count, this.count, light, time, HALO_SIGMA);
     this.aPos = vis.aPos;
@@ -376,58 +368,15 @@ export class Specks {
       stageY[i] = nsy;
       depth[i] = d;
 
-      // The flake's axes: its length, its width, and its face's normal.
-      const xx = qx * qx, yy = qy * qy, zz = qz * qz;
-      const xy = qx * qy, xz = qx * qz, yz = qy * qz;
-      const wx2 = qw * qx, wy2 = qw * qy, wz2 = qw * qz;
-      const ax = 1 - 2 * (yy + zz), ay = 2 * (xy + wz2), az = 2 * (xz - wy2);
-      const bx = 2 * (xy - wz2), by = 1 - 2 * (xx + zz), bz = 2 * (yz + wx2);
-      const nnx = 2 * (xz + wy2), nny = 2 * (yz - wx2), nnz = 1 - 2 * (xx + yy);
-
-      // Its outline on the screen (pixels, y up): the projection's local stretch applied to the
-      // flake's two semi-axes, then the ellipse's covariance, widened by the pixel filter, the
-      // blur of depth of field, and its motion while the shutter is open.
-      const k = kPx / d;
-      const sxp = xc / d;
-      const syp = yc / d;
-      const r = this.radius[i];
-      const rw = r * this.width[i];
-      const aF = ax * fx + ay * fy + az * fz;
-      const bF = bx * fx + by * fy + bz * fz;
-      const a1x = k * r * (ax * rx + ay * ry + az * rz - sxp * aF);
-      const a1y = k * r * (ax * ux + ay * uy + az * uz - syp * aF);
-      const a2x = k * rw * (bx * rx + by * ry + bz * rz - sxp * bF);
-      const a2y = k * rw * (bx * ux + by * uy + bz * uz - syp * bF);
-      const blur = DEFOCUS * scale * Math.abs(1 - focus / d);
-      const s2 = sigma2 + blur * blur;
-      const { ixx, ixy, iyy, peak, area } = splatFootprint(a1x, a1y, a2x, a2y, smearX, smearY, s2);
-      aShape[i4] = ixx;
-      aShape[i4 + 1] = ixy;
-      aShape[i4 + 2] = iyy;
-      aShape[i4 + 3] = peak;
-
-      // Its light: the flake scatters through and off its face (brighter facing the sun), and
-      // mirrors the sun when its face bisects the sun and us.
-      const dist = Math.hypot(ox, oy, oz);
-      let hx = Lx - ox / dist;
-      let hy = Ly - oy / dist;
-      let hz = Lz - oz / dist;
-      const hl = Math.hypot(hx, hy, hz);
-      hx /= hl;
-      hy /= hl;
-      hz /= hl;
-      const facing = Math.abs(nnx * Lx + nny * Ly + nnz * Lz);
-      const mirror = Math.abs(nnx * hx + nny * hy + nnz * hz);
-      const albedo = this.albedo[i];
-      aLight[i4] = albedo;
-      aLight[i4 + 1] = albedo * (0.35 + 0.65 * facing);
-      aLight[i4 + 2] = mirror > 0.7 ? this.shine[i] * Math.pow(mirror, this.sharp[i]) : 0;
-      aLight[i4 + 3] = area;
-
-      aPos[i4] = px;
-      aPos[i4 + 1] = py;
-      aPos[i4 + 2] = pz;
-      aPos[i4 + 3] = d / kPx; // world size of a pixel there
+      writeSpeckSplat(
+        i, px, py, pz, ox, oy, oz, d, xc, yc,
+        qx, qy, qz, qw, smearX, smearY,
+        rx, ry, rz, ux, uy, uz, fx, fy, fz,
+        Lx, Ly, Lz, kPx, this.radius[i], this.width[i],
+        this.albedo[i], this.shine[i], this.sharp[i],
+        DEFOCUS, scale, focus, sigma2,
+        aPos, aShape, aLight,
+      );
     }
     this.aPos.needsUpdate = true;
     this.aShape.needsUpdate = true;
@@ -449,25 +398,9 @@ export class Specks {
 
   /** Strews the specks through the water around the view, at random. */
   private scatter(cx: number, cy: number, cz: number, fx: number, fy: number, fz: number): void {
-    const { pos, rot, spin } = this;
-    for (let i = 0; i < this.count; i++) {
-      const z = Z_FAR + (Z_NEAR - Z_FAR) * this.rand();
-      const along = (z - cz) / fz;
-      pos[3 * i] = cx + fx * along + (this.rand() - 0.5) * this.tileX;
-      pos[3 * i + 1] = cy + fy * along + (this.rand() - 0.5) * this.tileY;
-      pos[3 * i + 2] = z;
-      this.stageX[i] = -1;
-      // A random orientation (uniform over rotations: Shoemake).
-      const u1 = this.rand();
-      const u2 = 2 * Math.PI * this.rand();
-      const u3 = 2 * Math.PI * this.rand();
-      const a = Math.sqrt(1 - u1);
-      const b = Math.sqrt(u1);
-      rot[4 * i] = a * Math.sin(u2);
-      rot[4 * i + 1] = a * Math.cos(u2);
-      rot[4 * i + 2] = b * Math.sin(u3);
-      rot[4 * i + 3] = b * Math.cos(u3);
-      for (let c = 0; c < 3; c++) spin[3 * i + c] = this.tumble[i] * this.gauss();
-    }
+    scatterSpecks(
+      this.count, this.tileX, this.tileY, cx, cy, cz, fx, fy, fz,
+      this.pos, this.rot, this.spin, this.stageX, this.tumble, this.rand, this.gauss,
+    );
   }
 }

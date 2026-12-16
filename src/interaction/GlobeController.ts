@@ -18,6 +18,7 @@
 
 import * as THREE from 'three/webgpu';
 import type { GlobeConfig } from '../config';
+import { advanceGlobeGlide, type Glide } from './globeGlide';
 import { stepGlobeSprings, updateGlobeKinematics } from './globeRig';
 import type { Vec3 } from '../sim/FluidSim';
 
@@ -34,27 +35,6 @@ const SPIN_FRICTION = 0.8;
 const MAX_SPIN = 6;
 /** How far a spin may run ahead of the globe while held (rad): a fast drag turns it no faster. */
 const SPIN_LEAD = 1.5;
-
-// Minimum-jerk position profile (rest to rest) and its derivative, over u = 0..1.
-const mj = (u: number): number => u * u * u * (10 - 15 * u + 6 * u * u);
-const mjRate = (u: number): number => 30 * u * u * (1 - u) * (1 - u);
-
-interface Glide {
-  /** The globe's stage position, and the camera's pan, from where to where. */
-  from: number;
-  delta: number;
-  panFrom: number;
-  panDelta: number;
-  seconds: number;
-  t: number;
-  /** Jumps applied halfway, while off-screen: the globe leaves one side and comes back in from
-   *  the other (its velocity carries on, so the water never feels the jump). */
-  wrap: number;
-  panWrap: number;
-  wrapped: boolean;
-  onWrap?: () => void;
-  onDone?: () => void;
-}
 
 const ZOOM_MIN = 2.8;
 const ZOOM_MAX = 14;
@@ -342,21 +322,12 @@ export class GlobeController {
   private advanceGlide(dt: number): void {
     const g = this.glide;
     if (!g) return;
-    g.t = Math.min(g.t + dt, g.seconds);
-    const u = g.t / g.seconds;
-    if (!g.wrapped && g.wrap !== 0 && u >= 0.5) {
-      g.wrapped = true;
-      this.jumps += g.panWrap;
-      g.onWrap?.();
-    }
-    this.stageX = g.from + g.delta * mj(u) + (g.wrapped ? g.wrap : 0);
-    this.pan = g.panFrom + g.panDelta * mj(u) + (g.wrapped ? g.panWrap : 0);
-    this.stageVel = (g.delta * mjRate(u)) / g.seconds;
-    if (g.t >= g.seconds) {
-      this.stageVel = 0;
-      this.glide = null;
-      g.onDone?.();
-    }
+    const next = advanceGlobeGlide(g, dt);
+    this.jumps += next.wrappedDelta;
+    this.stageX = next.stageX;
+    this.pan = next.pan;
+    this.stageVel = next.stageVel;
+    if (next.done) this.glide = null;
   }
 
   private updateKinematics(dt: number): void {
