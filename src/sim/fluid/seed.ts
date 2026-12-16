@@ -1,6 +1,7 @@
 // CPU seeding geometry for water particles, resting sand bed, and suspended motes.
 
 import type { SimConfig } from '../../config';
+import { mulberry32 } from '../../math/random';
 import { rockHeight, sandRestHeight } from '../../reef/rock';
 
 /** How a globe's water is seeded (computeSeedPlan): per column of the particle lattice (x
@@ -36,16 +37,6 @@ export function fillHeight(radius: number, fraction: number): number {
     else hi = h;
   }
   return 0.5 * (lo + hi);
-}
-
-function mulberry32(seed: number) {
-  return () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 /** The particle lattice's points a cell, each way. */

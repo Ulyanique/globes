@@ -14,8 +14,7 @@ import { KOI_TEX_WIDTH } from './koiWGSL';
 import type { Crown } from './Clownfish';
 import { rockHeight } from '../reef/rock';
 import { buildCorals } from '../reef/corals';
-
-type Vec3 = [number, number, number];
+import { add, cross, dot, len, mul, norm, rotate, sub, type Vec3 } from '../math/vec3';
 
 /** Most flakes at once (a right-click past this is ignored). */
 export const FOOD_MAX = 7;
@@ -89,21 +88,6 @@ export interface FoodEnv {
   radius: number;
 }
 
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: Vec3, fallback: Vec3 = [0, 1, 0]): Vec3 => {
-  const l = len(a);
-  return l > 1e-9 ? mul(a, 1 / l) : fallback;
-};
-const rotate = (v: Vec3, k: Vec3, a: number): Vec3 => {
-  const c = Math.cos(a);
-  const s = Math.sin(a);
-  return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c)));
-};
 const toSim = (m: ArrayLike<number>, g: Vec3): Vec3 => [
   m[0] * g[0] + m[3] * g[1] + m[6] * g[2],
   m[1] * g[0] + m[4] * g[1] + m[7] * g[2],

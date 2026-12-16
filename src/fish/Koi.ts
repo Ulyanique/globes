@@ -22,7 +22,10 @@
 import { KOI_FIELD, KOI_SHAPE, KOI_SPINE, KOI_TEX_WIDTH, KOI_TEXEL } from './koiWGSL';
 import type { Feeder, FoodAim } from './FishFood';
 
-export type Vec3 = [number, number, number];
+import { mulberry32 } from '../math/random';
+import { add, approach, clamp, cross, dot, len, mul, norm, rotate, sub, wrap, type Vec3 } from '../math/vec3';
+
+export type { Vec3 };
 
 export interface KoiConfig {
   /** Snout to tail-fin tip, world units (the globe's glass radius is 1). */
@@ -70,37 +73,6 @@ interface PairedFin {
   chord: Vec3;
   origin: Vec3;
   prevMid: Vec3 | null;
-}
-
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: Vec3): Vec3 => {
-  const l = len(a);
-  return l > 1e-9 ? mul(a, 1 / l) : [0, 1, 0];
-};
-const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
-const approach = (x: number, target: number, dt: number, tau: number): number => x + (target - x) * (1 - Math.exp(-dt / tau));
-const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
-/** Rodrigues rotation of v about unit axis k by angle a. */
-const rotate = (v: Vec3, k: Vec3, a: number): Vec3 => {
-  const c = Math.cos(a);
-  const s = Math.sin(a);
-  return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c)));
-};
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 export class Koi implements Feeder {

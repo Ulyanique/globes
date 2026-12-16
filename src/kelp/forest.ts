@@ -12,6 +12,9 @@
 // (kelp_sim.wgsl) and draws (kelp_build.wgsl, kelpWGSL.ts). Everything is in the sim frame at
 // rest (globe upright), world units (the glass radius is ~1).
 
+import { mulberry32 } from '../math/random';
+import { add, cross, dot, len, mul, sub, unit as norm, type Vec3 } from '../math/vec3';
+
 /** Nodes per stipe (the anchor below the sand is the first). */
 export const STIPE_NODES = 40;
 /** Capsules each stipe link is drawn with, along a smooth curve through the nodes. */
@@ -111,25 +114,7 @@ export interface KelpForestData {
   prims: Uint32Array;
 }
 
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-type V3 = [number, number, number];
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const len = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: V3): V3 => mul(a, 1 / Math.max(len(a), 1e-9));
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+type V3 = Vec3;
 
 /** A blade's half width at u (0 where it leaves the stalk .. 1 at its tip), as a fraction of its
  *  largest: from its stalk width it widens quickly to its broadest (at `widest`), then tapers to
