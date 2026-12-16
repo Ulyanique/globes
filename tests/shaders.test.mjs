@@ -68,6 +68,22 @@ describe('WGSL shader generation', () => {
       assertBalancedBraces(SPECK_WGSL, 'specks');
       assert.ok(!/\bundefined\b|\bNaN\b/.test(SPECK_WGSL), 'specks must not contain undefined or NaN');
       assert.ok(SPECK_WGSL.includes('fn speck_light(') && SPECK_WGSL.includes('fn speck_splat('));
+
+      const { clownWGSL, clownShadeWGSL } = await load('/src/fish/clownWGSL.ts');
+      const { koiWGSL } = await load('/src/fish/koiWGSL.ts');
+      const { reefRenderWGSL } = await load('/src/reef/reefWGSL.ts');
+      const { kelpRenderWGSL } = await load('/src/kelp/kelpWGSL.ts');
+      for (const [label, code, marker] of [
+        ['clown', clownWGSL(), 'CLOWN_NOSE_SEC'],
+        ['clownShade', clownShadeWGSL(), 'fn clown_scales('],
+        ['koi', koiWGSL(), 'fn koi_prof('],
+        ['reef', reefRenderWGSL(), 'fn reef_tissue('],
+        ['kelp', kelpRenderWGSL(), 'KELP_GRID'],
+      ]) {
+        assertBalancedBraces(code, label);
+        assert.ok(!/\bundefined\b|\bNaN\b/.test(code), `${label} must not contain undefined or NaN`);
+        assert.ok(code.includes(marker), `${label} missing ${marker}`);
+      }
     });
   });
 });
