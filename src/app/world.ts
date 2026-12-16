@@ -10,7 +10,8 @@ import {
   type GlobeConfig,
   type LightConfig,
 } from '../config';
-import { CLOWN_PROBES, Clownfishes } from '../fish/Clownfish';
+import { CLOWN_PROBES } from '../fish/Clownfish';
+import { Clownfishes } from '../fish/Clownfishes';
 import { FishFood, type Feeder } from '../fish/FishFood';
 import { Koi, type KoiEnv } from '../fish/Koi';
 import { createDevice } from '../gpu/device';

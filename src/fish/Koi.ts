@@ -19,12 +19,12 @@
 //   across them and by the body's accelerations (they trail, flutter and settle like cloth);
 //   the dorsal, anal and tail fins lean against the body's sideways motion and ripple.
 
-import { KOI_FIELD, KOI_SHAPE, KOI_SPINE, KOI_TEX_WIDTH, KOI_TEXEL } from './koiWGSL';
+import { KOI_SHAPE, KOI_SPINE, KOI_TEX_WIDTH } from './koiWGSL';
 import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
 import { add, approach, clamp, cross, dot, len, mul, norm, rotate, sub, wrap, type Vec3 } from '../math/vec3';
-import { fishBoxAxes, spineFrameAt, writeBoxFromAxes, writePairedFins, writeSpineCore } from './pose';
+import { updateKoiBarbels, updateKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
 
 export type { Vec3 };
 
@@ -60,21 +60,7 @@ const BODY_PROBES = [1, 3, 5, 7, 10, 13];
 
 type State = 'cruise' | 'glide' | 'hover' | 'burst' | 'escape' | 'feed';
 
-interface PairedFin {
-  side: number; // -1 left, +1 right
-  at: readonly number[]; // base: along, up, out (body lengths)
-  length: number; // body lengths
-  spread: number;
-  feather: number;
-  droop: number;
-  flex: number; // tip deflection along the fin normal (fin lengths)
-  flexV: number;
-  phase: number;
-  span: Vec3;
-  chord: Vec3;
-  origin: Vec3;
-  prevMid: Vec3 | null;
-}
+type PairedFin = KoiPairedFin;
 
 export class Koi implements Feeder {
   readonly texture: GPUTexture;
@@ -563,19 +549,11 @@ export class Koi implements Feeder {
     }
   }
 
-  /** Body frame at arc length a from the snout: position, tangent (towards the tail), up, right. */
-  private frameAt(a: number): { p: Vec3; t: Vec3; u: Vec3; r: Vec3 } {
-    return spineFrameAt(this.spine, this.up, this.seg, a, [0, 1, 0]);
-  }
-
   private updateFins(dt: number, env: KoiEnv): void {
     void env;
     const st = this.state;
     const TL = this.TL;
-    const braking = st !== 'glide' && this.speed > 0.25 * TL && this.activity < 0.1;
-    const turn = clamp(this.yawRate / 1.5, -1, 1);
     const hoverK = st === 'hover' ? 1 : 0;
-    const sculling = Math.sin(this.time * 2 * Math.PI * 1.25);
 
     // Dorsal, tail and anal fins.
     const dorsalTarget = st === 'burst' ? 0.35 : st === 'escape' ? 0.5 : st === 'hover' ? 1 : 0.88;
@@ -585,138 +563,37 @@ export class Koi implements Feeder {
     this.caudal.phase += 2 * Math.PI * (1.3 + this.freq) * dt;
     this.anal.raise = approach(this.anal.raise, st === 'burst' ? 0.5 : 0.9, dt, 0.3);
 
-    for (let k = 0; k < 4; k++) {
-      const fin = this.paired[k];
-      const pect = k < 2;
-      const s = fin.side;
-      // Posture targets: spread (out from the body), feather (chord swung back: 0 paddle .. 1.57 wing), droop.
-      let spread = 0.6;
-      let feather = 0.9;
-      let droop = 0.3;
-      if (pect) {
-        if (st === 'burst' || st === 'escape') { spread = 0.22; feather = 0.25; droop = 0.12; }
-        else if (st === 'glide') { spread = 1.05; feather = 1.25; droop = 0.32; }
-        else if (st === 'hover') {
-          const sc = sculling * s; // alternate sides
-          spread = 1.15 + 0.15 * sc;
-          feather = 0.75 + 0.45 * Math.sin(this.time * 2 * Math.PI * 1.25 + (s > 0 ? Math.PI : 0) + 1.2);
-          droop = 0.45;
-        } else { spread = 0.55 + 0.1 * Math.sin(this.time * 0.8 + k); feather = 0.95; droop = 0.3; }
-        if (braking) { spread = 1.35; feather = 0.15; droop = 0.3; }
-        // Turning: the inside fin opens as a pivot, the outside one folds in.
-        spread = clamp(spread + 0.35 * turn * -s, 0.15, 1.45);
-      } else {
-        spread = st === 'burst' ? 0.25 : st === 'hover' ? 0.7 : 0.5;
-        feather = 0.6;
-        droop = 0.75;
-      }
-      const tau = st === 'burst' || st === 'escape' ? 0.08 : 0.22;
-      fin.spread = approach(fin.spread, spread, dt, tau);
-      fin.feather = approach(fin.feather, feather, dt, tau);
-      fin.droop = approach(fin.droop, droop, dt, tau);
-
-      // Frame: hinge on the body, then spread, feather and droop.
-      const f = this.frameAt(fin.at[0] * this.LB);
-      const back = f.t;
-      const out = mul(f.r, s);
-      const origin = add(add(f.p, mul(out, fin.at[2] * this.LB)), mul(f.u, fin.at[1] * this.LB));
-      let span = norm(add(mul(back, Math.cos(fin.spread)), mul(out, Math.sin(fin.spread))));
-      let chord = norm(add(mul(f.u, -Math.cos(fin.feather)), mul(back, Math.sin(fin.feather))));
-      chord = norm(sub(chord, mul(span, dot(chord, span))));
-      span = rotate(span, f.t, -s * fin.droop);
-      chord = rotate(chord, f.t, -s * fin.droop);
-      fin.origin = origin;
-      fin.span = span;
-      fin.chord = chord;
-
-      // Cloth-like flex: a damped spring sheet pushed by the water flowing across it (the
-      // fish's own motion and the fin's rowing) and by the body's accelerations.
-      const F = fin.length * this.LB;
-      const nrm = cross(span, chord);
-      const mid = add(origin, mul(span, 0.6 * F));
-      const vMid = fin.prevMid && dt > 0 ? mul(sub(mid, fin.prevMid), 1 / dt) : ([0, 0, 0] as Vec3);
-      fin.prevMid = mid;
-      const vn = dot(mul(vMid, -1), nrm);
-      const omega = 2 * Math.PI * (pect ? 2.4 : 3.0);
-      const zeta = 0.28;
-      const drive = (pect ? 26 : 18) * vn * Math.abs(vn) / F + (pect ? 5 : 3) * vn / F;
-      const steps = Math.max(1, Math.ceil(dt * 480));
-      const h = dt / steps;
-      for (let n = 0; n < steps; n++) {
-        const acc = -omega * omega * fin.flex - 2 * zeta * omega * fin.flexV + drive;
-        fin.flexV += acc * h;
-        fin.flex += fin.flexV * h;
-      }
-      fin.flex = clamp(fin.flex, -0.6, 0.6);
-      fin.phase += 2 * Math.PI * (0.9 + 1.5 * this.speed / TL + 0.8 * hoverK) * dt;
-    }
-
-    // Barbels: short whiskers that trail a little behind the head's motion.
-    const base: Vec3[] = [];
-    const rest: Vec3[] = [];
-    for (const [along, out, upw, l] of [[0.025, 0.03, -0.03, 0.05], [0.04, 0.042, -0.035, 0.07]] as const) {
-      for (const sd of [-1, 1]) {
-        const f = this.frameAt(along * this.LB);
-        const b = add(add(f.p, mul(f.r, sd * out * this.LB)), mul(f.u, upw * this.LB));
-        const dir = norm(add(add(mul(f.t, -0.6), mul(f.u, -0.8)), mul(f.r, sd * 0.35)));
-        base.push(b);
-        rest.push(add(b, mul(dir, l * this.LB)));
-      }
-    }
-    if (this.barbelTips.length !== 4) this.barbelTips = rest.map((p) => [...p] as Vec3);
-    this.barbelTips = this.barbelTips.map((tip, i) => {
-      const t = add(tip, mul(sub(rest[i], tip), 1 - Math.exp(-dt / 0.07)));
-      // Keep the length.
-      return add(base[i], mul(norm(sub(t, base[i])), len(sub(rest[i], base[i]))));
-    });
-    this.barbelBase = base;
+    updateKoiPairedFins(this.paired, this.spine, this.up, TL, this.LB, dt, st, this.time, this.speed, this.yawRate, this.activity);
+    const barbels = updateKoiBarbels(this.spine, this.up, TL, this.LB, dt, this.barbelTips);
+    this.barbelBase = barbels.base;
+    this.barbelTips = barbels.tips;
   }
 
   private barbelBase: Vec3[] = [];
   private debug: Record<string, number> = {};
 
   private writePose(): void {
-    const d = this.data;
-    const T = KOI_TEXEL;
-    const root = writeSpineCore(d, 0, this.spine, this.lateral, this.up, this.TL, this.LB, 0.45);
     const hover = this.state === 'hover' ? 1 : 0;
-    d.set([this.dorsal.raise, 0.12, this.dorsal.phase, 0.006 + 0.01 * hover], 4 * T.dorsal);
-    d.set([this.caudal.spread, 0.1, this.caudal.phase, 0.005 + 0.004 * hover], 4 * T.caudal);
-    d.set([this.anal.raise, 0.1, this.dorsal.phase + 1.3, 0.004 + 0.006 * hover], 4 * T.anal);
-    d.set([this.gape, this.visible ? 1 : 0, this.time % 1000, 0], 4 * T.misc);
-    writePairedFins(d, 0, root, this.LB, this.paired);
-    for (let k = 0; k < 4; k++) {
-      const b = sub(this.barbelBase[k] ?? this.spine[0], root);
-      const t = sub(this.barbelTips[k] ?? this.spine[0], root);
-      d.set([b[0], b[1], b[2], 0], 4 * (T.barbels + 2 * k));
-      d.set([t[0], t[1], t[2], 0], 4 * (T.barbels + 2 * k + 1));
-    }
-    this.writeBox();
-    this.device.queue.writeTexture({ texture: this.texture }, d, { bytesPerRow: KOI_TEX_WIDTH * 16 }, [KOI_TEX_WIDTH, 1]);
-  }
-
-  /** The box the shape is baked into each frame (koi_bake.wgsl): along the chord from tail
-   *  tip to snout, the fish's up and its right. Round each spine point it takes in as far as
-   *  the fins reach (half a body length) across the body, and less along it (the body ends
-   *  at the spine's ends; a bend tilts the cross-section a little). */
-  private writeBox(): void {
-    const N = KOI_SPINE;
-    const sp = this.spine;
-    const axes = fishBoxAxes(sp, this.up, [0, 1, 0]);
-    const R = 0.5 * this.LB;
-    const lo = [Infinity, Infinity, Infinity];
-    const hi = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < N; i++) {
-      const t = norm(sub(sp[Math.min(i + 1, N - 1)], sp[Math.max(i - 1, 0)]));
-      for (let a = 0; a < 3; a++) {
-        const c = dot(sp[i], axes[a]);
-        const ta = Math.abs(dot(t, axes[a]));
-        const pad = R * Math.max(Math.sqrt(Math.max(0, 1 - ta * ta)), 0.35) + 0.5 * this.seg;
-        lo[a] = Math.min(lo[a], c - pad);
-        hi[a] = Math.max(hi[a], c + pad);
-      }
-    }
-    writeBoxFromAxes(this.data, 0, axes, lo, hi, KOI_FIELD);
+    writeKoiPoseRow(
+      this.data,
+      this.spine,
+      this.lateral,
+      this.up,
+      this.TL,
+      this.LB,
+      this.seg,
+      hover,
+      this.dorsal,
+      this.caudal,
+      this.anal,
+      this.gape,
+      this.visible,
+      this.time,
+      this.paired,
+      this.barbelBase,
+      this.barbelTips,
+    );
+    this.device.queue.writeTexture({ texture: this.texture }, this.data, { bytesPerRow: KOI_TEX_WIDTH * 16 }, [KOI_TEX_WIDTH, 1]);
   }
 
   /** Debug summary. */
