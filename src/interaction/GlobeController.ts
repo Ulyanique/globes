@@ -18,6 +18,7 @@
 
 import * as THREE from 'three/webgpu';
 import type { GlobeConfig } from '../config';
+import { stepGlobeSprings, updateGlobeKinematics } from './globeRig';
 import type { Vec3 } from '../sim/FluidSim';
 
 // While held, the globe follows the hand through a critically damped spring (~0.1 s): tilts
@@ -292,59 +293,40 @@ export class GlobeController {
     if (dt <= 0) return;
     this.prevVel.copy(this.centerVel);
 
-    const steps = Math.max(1, Math.ceil(dt * 480));
-    const h = dt / steps;
     const tilting = this.grabbing && !this.spinning;
     const turning = this.grabbing && this.spinning;
-    const max = this.cfg.maxTilt;
-    const friction = Math.exp(-SPIN_FRICTION * h);
-    for (let i = 0; i < steps; i++) {
-      let acc: number;
-      if (tilting) {
-        acc = GRAB_STIFFNESS * (this.targetTheta - this.theta) - GRAB_DAMPING * this.thetaVel;
-      } else {
-        acc = -SETTLE_STIFFNESS * this.theta - SETTLE_DAMPING * this.thetaVel;
-      }
-      this.thetaVel += acc * h;
-      this.theta += this.thetaVel * h;
-      if (Math.abs(this.theta) > max) {
-        this.theta = Math.sign(this.theta) * max;
-        if (this.thetaVel * this.theta > 0) this.thetaVel = 0;
-      }
-
-      // Leaning: the hand's spring while turned, else the bed's weight rocks it back upright.
-      if (turning) {
-        acc = GRAB_STIFFNESS * (this.targetLean - this.lean) - GRAB_DAMPING * this.leanVel;
-      } else {
-        acc = -SETTLE_STIFFNESS * this.lean - SETTLE_DAMPING * this.leanVel;
-      }
-      this.leanVel = THREE.MathUtils.clamp(this.leanVel + acc * h, -MAX_SPIN, MAX_SPIN);
-      this.lean += this.leanVel * h;
-      if (Math.abs(this.lean) > max) {
-        this.lean = Math.sign(this.lean) * max;
-        if (this.leanVel * this.lean > 0) this.leanVel = 0;
-      }
-
-      // Spinning: the hand's spring while turned, else it runs on, slowing.
-      if (turning) {
-        this.twistVel += (GRAB_STIFFNESS * (this.targetTwist - this.twist) - GRAB_DAMPING * this.twistVel) * h;
-      } else {
-        this.twistVel *= friction;
-      }
-      this.twistVel = THREE.MathUtils.clamp(this.twistVel, -MAX_SPIN, MAX_SPIN);
-      this.twist += this.twistVel * h;
-    }
-    if (!tilting) this.targetTheta = this.theta;
-    if (!turning) {
-      this.targetLean = this.lean;
-      this.targetTwist = this.twist;
-    }
-    // (Whole turns taken off, so the angle stays small.)
-    const turns = Math.round(this.twist / (2 * Math.PI));
-    if (turns !== 0) {
-      this.twist -= turns * 2 * Math.PI;
-      this.targetTwist -= turns * 2 * Math.PI;
-    }
+    const s = {
+      theta: this.theta,
+      thetaVel: this.thetaVel,
+      targetTheta: this.targetTheta,
+      lean: this.lean,
+      leanVel: this.leanVel,
+      targetLean: this.targetLean,
+      twist: this.twist,
+      twistVel: this.twistVel,
+      targetTwist: this.targetTwist,
+    };
+    stepGlobeSprings(s, {
+      dt,
+      tilting,
+      turning,
+      maxTilt: this.cfg.maxTilt,
+      grabStiffness: GRAB_STIFFNESS,
+      grabDamping: GRAB_DAMPING,
+      settleStiffness: SETTLE_STIFFNESS,
+      settleDamping: SETTLE_DAMPING,
+      spinFriction: SPIN_FRICTION,
+      maxSpin: MAX_SPIN,
+    });
+    this.theta = s.theta;
+    this.thetaVel = s.thetaVel;
+    this.targetTheta = s.targetTheta;
+    this.lean = s.lean;
+    this.leanVel = s.leanVel;
+    this.targetLean = s.targetLean;
+    this.twist = s.twist;
+    this.twistVel = s.twistVel;
+    this.targetTwist = s.targetTwist;
     this.advanceGlide(dt);
 
     this.updateKinematics(dt);
@@ -378,24 +360,29 @@ export class GlobeController {
   }
 
   private updateKinematics(dt: number): void {
-    const d = this.cfg.pivotDepth;
-    const s = Math.sin(this.theta);
-    const c = Math.cos(this.theta);
-    this.pivot.x = this.stageX;
-    this.center.set(this.pivot.x - d * s, this.pivot.y + d * c, 0);
-    if (dt > 0) this.centerVel.set(-d * c * this.thetaVel + this.stageVel, -d * s * this.thetaVel, 0);
-    // Tilted on its stand, leaned, then spun about its own axis: Rz(theta) Rx(lean) Ry(twist).
-    this.rot4.makeRotationZ(this.theta);
-    this.rot4.multiply(this.turn4.makeRotationX(this.lean));
-    this.rot4.multiply(this.turn4.makeRotationY(this.twist));
-    this.rotation.setFromMatrix4(this.rot4);
-    // Its angular velocity: the tilt's, plus the lean's and the spin's (about its own axis, as
-    // leaned), turned with the tilt.
-    const wx = this.leanVel;
-    const wy = this.twistVel * Math.cos(this.lean);
-    this.omega[0] = c * wx - s * wy;
-    this.omega[1] = s * wx + c * wy;
-    this.omega[2] = this.thetaVel + this.twistVel * Math.sin(this.lean);
+    updateGlobeKinematics(
+      {
+        theta: this.theta,
+        thetaVel: this.thetaVel,
+        lean: this.lean,
+        leanVel: this.leanVel,
+        twist: this.twist,
+        twistVel: this.twistVel,
+      },
+      this.cfg.pivotDepth,
+      this.stageX,
+      this.stageVel,
+      dt,
+      {
+        pivot: this.pivot,
+        center: this.center,
+        centerVel: this.centerVel,
+        rot4: this.rot4,
+        turn4: this.turn4,
+        rotation: this.rotation,
+        omega: this.omega,
+      },
+    );
   }
 
   private placeCamera(): void {
