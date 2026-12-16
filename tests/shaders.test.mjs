@@ -63,6 +63,11 @@ describe('WGSL shader generation', () => {
       assertBalancedBraces(food, 'food');
       assert.ok(!/\bundefined\b|\bNaN\b/.test(food), 'food must not contain undefined or NaN');
       assert.ok(food.includes('fn food_trace(') && food.includes('fn food_shade('));
+
+      const { SPECK_WGSL } = await load('/src/ocean/specksWGSL.ts');
+      assertBalancedBraces(SPECK_WGSL, 'specks');
+      assert.ok(!/\bundefined\b|\bNaN\b/.test(SPECK_WGSL), 'specks must not contain undefined or NaN');
+      assert.ok(SPECK_WGSL.includes('fn speck_light(') && SPECK_WGSL.includes('fn speck_splat('));
     });
   });
 });

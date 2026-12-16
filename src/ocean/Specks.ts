@@ -14,18 +14,19 @@ import type { LightConfig } from '../config';
 import type { OceanBackdrop } from '../render/OceanBackdrop';
 import { envWGSL, OCEAN_SUN, oceanWGSL } from '../render/shaders';
 import { Currents } from './Currents';
+import {
+  MAX_SPREAD,
+  TILE_X,
+  TILE_Y,
+  computeSpeckTile,
+  createSpeckRng,
+  splatFootprint,
+} from './specksMath';
+import { SPECK_WGSL } from './specksWGSL';
 
 /** The specks fill a box that tiles the water (world units; the globe's radius is 1), from just
  *  behind the globe back into the deep: wide and tall enough for a 16:9 view zoomed out its
- *  furthest. A wider view (or a taller one: a phone held upright) widens it in steps of a
- *  quarter, with as many more specks, so the water is as full; up to MAX_SPREAD times as many
- *  (a view wider still has them sparser). */
-const TILE_X = 26;
-const TILE_Y = 15;
-const TILE_TAN_X = (16 / 9) * Math.tan((15 * Math.PI) / 180);
-const TILE_TAN_Y = Math.tan((15 * Math.PI) / 180);
-const TILE_STEPS = 4;
-const MAX_SPREAD = 4;
+ *  furthest. */
 const Z_NEAR = -1.3;
 const Z_FAR = -12;
 /** The depth (from the camera) at which the currents' speeds are reckoned (Currents.ts). */
@@ -54,53 +55,6 @@ const DEFOCUS = 0.7;
 const HALO_SIGMA = 2.2;
 /** Motion blur: the share of each frame the shutter is open (a film camera's half). */
 const SHUTTER = 0.5;
-
-const SPECK_WGSL = /* wgsl */ `
-// The light a speck sends us, by the water's light around it (all round), the sun in the
-// shafts, and its glint (k: ambient and sunlit brightness, glint strength, flake area in
-// pixels). Returns the colour, and in w the glint's light scattered into a halo.
-const SPECK_AMBIENT: f32 = 2.6;
-const SPECK_SUN: f32 = 12.0;
-// Between the shafts the sun still reaches a little (scattered), and a flake still mirrors it:
-// sunlight fills the upper water, fading with depth, brightest in the shafts.
-const SPECK_SKY: f32 = 0.05;
-const SPECK_GLINT_SKY: f32 = 0.35;
-const SPECK_GLINT: vec3f = vec3f(13.0, 19.5, 21.0);
-// A glint's light spread into a soft halo round it (as a lens or an eye does), relative to the
-// glint's own.
-const SPECK_HALO: f32 = 1.1;
-
-fn speck_light(p: vec3f, cam: vec3f, t: f32, k: vec4f) -> vec4f {
-  let d = normalize(p - cam);
-  let a = ocean_angles(d);
-  let vig = ocean_vignette(a.x, a.y);
-  let shafts = ocean_shafts(d, t);
-  let sun = (shafts + SPECK_SKY) * vig;
-  let away = acos(clamp(dot(d, OCEAN_SUN), -1.0, 1.0));
-  let glint = k.z * (shafts + SPECK_GLINT_SKY * smoothstep(1.75, 0.8, away)) * vig;
-  let core = ocean_depthLight(a.y) * (SPECK_AMBIENT * k.x * vig) + OCEAN_SHAFT_LIGHT * (SPECK_SUN * sun * k.y) + SPECK_GLINT * glint;
-  return vec4f(core, SPECK_HALO * glint * k.w);
-}
-
-// How far this corner of a speck's splat lies from its centre (pixels, y up): three standard
-// deviations of its footprint (shape: the inverse covariance xx, xy, yy, and its peak), or of
-// its glint's halo (px.y: the halo's standard deviation). Off-screen specks (peak 0) vanish.
-fn speck_corner(corner: vec2f, shape: vec4f, halo: f32, px: vec4f) -> vec2f {
-  if (shape.w <= 0.0) { return vec2f(0.0); }
-  let detInv = shape.x * shape.z - shape.y * shape.y;
-  var ext = 3.0 * sqrt(vec2f(shape.z, shape.x) / detInv);
-  if (halo > 0.05) { ext = max(ext, vec2f(3.0 * px.y)); }
-  return corner * ext;
-}
-
-fn speck_splat(off: vec2f, shape: vec4f, lit: vec4f, px: vec4f) -> vec4f {
-  let q = shape.x * off.x * off.x + 2.0 * shape.y * off.x * off.y + shape.z * off.y * off.y;
-  var c = lit.rgb * (shape.w * exp(-0.5 * q));
-  let s2 = px.y * px.y;
-  c += SPECK_GLINT * (lit.w * exp(-0.5 * dot(off, off) / s2) / (6.2831853 * s2));
-  return vec4f(c, 1.0);
-}
-`;
 
 /** The globe, as the water around it feels it. */
 export interface GlobeMotion {
@@ -150,7 +104,9 @@ export class Specks {
   private readonly uUp = uniform(new THREE.Vector3(0, 1, 0));
   private readonly uPx = uniform(new THREE.Vector4(1080, HALO_SIGMA, 0, 0));
 
-  private seed = 0x9e3779b9;
+  private readonly rng = createSpeckRng(0x9e3779b9);
+  private readonly rand = this.rng.rand;
+  private readonly gauss = this.rng.gauss;
   private ready = false;
   private clock = 0;
   private readonly lastCam = new THREE.Vector3();
@@ -472,15 +428,11 @@ export class Specks {
       const a2y = k * rw * (bx * ux + by * uy + bz * uz - syp * bF);
       const blur = DEFOCUS * scale * Math.abs(1 - focus / d);
       const s2 = sigma2 + blur * blur;
-      const cxx = 0.25 * (a1x * a1x + a2x * a2x) + s2 + (smearX * smearX) / 12;
-      const cxy = 0.25 * (a1x * a1y + a2x * a2y) + (smearX * smearY) / 12;
-      const cyy = 0.25 * (a1y * a1y + a2y * a2y) + s2 + (smearY * smearY) / 12;
-      const det = cxx * cyy - cxy * cxy;
-      const area = Math.PI * Math.abs(a1x * a2y - a1y * a2x);
-      aShape[i4] = cyy / det;
-      aShape[i4 + 1] = -cxy / det;
-      aShape[i4 + 2] = cxx / det;
-      aShape[i4 + 3] = area / (2 * Math.PI * Math.sqrt(det));
+      const { ixx, ixy, iyy, peak, area } = splatFootprint(a1x, a1y, a2x, a2y, smearX, smearY, s2);
+      aShape[i4] = ixx;
+      aShape[i4 + 1] = ixy;
+      aShape[i4 + 2] = iyy;
+      aShape[i4 + 3] = peak;
 
       // Its light: the flake scatters through and off its face (brighter facing the sun), and
       // mirrors the sun when its face bisects the sun and us.
@@ -514,13 +466,11 @@ export class Specks {
    *  (in steps; each step strews the specks afresh through the new box). */
   private fitView(aspect: number, tanHalf: number, cx: number, cy: number, cz: number, fx: number, fy: number, fz: number): void {
     if (aspect !== this.currents.aspect) this.currents = new Currents(aspect);
-    const step = (need: number): number => Math.max(1, Math.ceil(need * TILE_STEPS - 1e-6) / TILE_STEPS);
-    const sx = step((aspect * tanHalf) / TILE_TAN_X);
-    const sy = step(tanHalf / TILE_TAN_Y);
-    if (sx * TILE_X === this.tileX && sy * TILE_Y === this.tileY) return;
-    this.tileX = sx * TILE_X;
-    this.tileY = sy * TILE_Y;
-    this.count = Math.min(this.capacity, Math.round(this.base * sx * sy));
+    const next = computeSpeckTile(aspect, tanHalf, this.base, this.capacity);
+    if (next.tileX === this.tileX && next.tileY === this.tileY) return;
+    this.tileX = next.tileX;
+    this.tileY = next.tileY;
+    this.count = next.count;
     (this.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = this.count;
     if (this.ready) this.scatter(cx, cy, cz, fx, fy, fz);
   }
@@ -547,20 +497,5 @@ export class Specks {
       rot[4 * i + 3] = b * Math.cos(u3);
       for (let c = 0; c < 3; c++) spin[3 * i + c] = this.tumble[i] * this.gauss();
     }
-  }
-
-  /** Uniform in [0, 1) (xorshift). */
-  private rand(): number {
-    let x = this.seed;
-    x ^= x << 13;
-    x ^= x >>> 17;
-    x ^= x << 5;
-    this.seed = x >>> 0;
-    return this.seed / 4294967296;
-  }
-
-  /** Roughly normal, mean 0 and variance 1 (a sum of two uniforms: cheap, and enough here). */
-  private gauss(): number {
-    return (this.rand() + this.rand() - 1) * 2.449489743;
   }
 }
