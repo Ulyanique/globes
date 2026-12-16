@@ -14,13 +14,13 @@
 // globe is tipped. The tentacles part round them: their bodies go to the anemone's simulation
 // (body()).
 
-import { KOI_SPINE } from './koiWGSL';
 import { CLOWN_SHAPE } from './clownWGSL';
 import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
 import { add, approach, clamp, cross, dot, len, mul, norm as normVec, rotate, smooth01, sub, type Vec3 } from '../math/vec3';
 import { Crown } from './clownShape';
+import { buildClownSpine, straightenClownBody, updateClownEyes } from './clownMotion';
 import { updateClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
 
 export { Crown, type Vec3 };
@@ -475,107 +475,44 @@ export class Clownfish implements Feeder {
   /** Its eyes dart: a quick jump (a few hundredths of a second), then a still look. Hovering, it
    *  looks about with them, now ahead, now up, now back past its flank; swimming, mostly ahead. */
   private updateEyes(dt: number): void {
-    this.eyeHold -= dt;
-    if (this.eyeHold <= 0) {
-      const hovering = this.state === 'peek' || this.state === 'hide';
-      if (!hovering) {
-        this.eyeTo = [0.3 + (this.rand() - 0.5) * 0.3, (this.rand() - 0.5) * 0.15];
-        this.eyeHold = 0.7 + this.rand();
-      } else if (this.rand() < 0.25) {
-        // (Back to looking out.)
-        this.eyeTo = [0.1 * (this.rand() - 0.5), 0.05];
-        this.eyeHold = 0.6 + 1.4 * this.rand();
-      } else {
-        this.eyeTo = [(this.rand() - 0.35) * 1.15, (this.rand() - 0.45) * 0.55];
-        this.eyeHold = 0.3 + 1.6 * this.rand() ** 1.6;
-      }
-    }
-    for (let a = 0; a < 2; a++) this.eye[a] = approach(this.eye[a], this.eyeTo[a], dt, 0.022);
+    const next = updateClownEyes(this.eye, this.eyeTo, this.eyeHold, this.state === 'peek' || this.state === 'hide', dt, this.rand);
+    this.eyeTo = next.eyeTo;
+    this.eyeHold = next.eyeHold;
   }
 
   // ------------------------------------------------------------------ pose
 
   /** The body laid out straight behind the head, still. */
   private straighten(): void {
-    const back = mul(this.facing, -1);
-    const seg = this.TL / (KOI_SPINE - 1);
     this.swing = [0, 0, 0];
     this.lastHead = this.head;
-    this.trail = [];
-    this.bodyDir = [];
-    this.bodySpin = [];
-    for (let i = 0; i < KOI_SPINE; i++) {
-      this.trail.push(add(this.head, mul(back, seg * i)));
-      this.bodyDir.push(back);
-      this.bodySpin.push([0, 0, 0]);
-    }
+    const body = straightenClownBody(this.head, this.facing, this.TL);
+    this.trail = body.trail;
+    this.bodyDir = body.bodyDir;
+    this.bodySpin = body.bodySpin;
   }
 
   /** The spine from the head back: the rigid head, the body trailing and swinging round after it,
    *  and the swimming wave on top. */
   private buildPose(dt: number): void {
-    const N = KOI_SPINE;
-    const seg = this.TL / (N - 1);
-    const back = mul(this.facing, -1);
-    const B = this.trail;
-    const D = this.bodyDir;
-    const W = this.bodySpin;
-    const head = add(this.head, this.swing);
-    // Only swimming forwards leaves the body trailing behind; backing up, or carried sideways,
-    // the fish moves as one.
-    const moved = sub(this.head, this.lastHead);
-    this.lastHead = this.head;
-    const asOne = sub(moved, mul(this.facing, Math.max(dot(moved, this.facing), 0)));
-    for (let i = HEAD_NODES + 1; i < N; i++) B[i] = add(B[i], asOne);
-    for (let i = 0; i <= HEAD_NODES; i++) {
-      B[i] = add(head, mul(back, seg * i));
-      D[i] = back;
-      W[i] = [0, 0, 0];
-    }
-    // The body stays where it was in the water, each node drawn after the one ahead of it (so
-    // it follows the head's path, and is left lying as it was when the head swings round)...
-    for (let i = HEAD_NODES + 1; i < N; i++) {
-      const d = norm(sub(B[i], B[i - 1]), D[i]);
-      // (Not when the head backs into it faster than a segment a frame: then it just holds.)
-      if (dot(d, D[i]) > 0.5) D[i] = d;
-      B[i] = add(B[i - 1], mul(D[i], seg));
-    }
-    // ...and each segment swings after the one ahead (a damped spring: it has weight, the water
-    // drags on it, and it overshoots a little, so the bend runs down the body).
-    if (dt > 0) {
-      const n = Math.ceil((dt * BODY_FREQ) / 0.3);
-      const h = dt / n;
-      for (let k = 0; k < n; k++) {
-        for (let i = HEAD_NODES + 1; i < N; i++) {
-          const zeta = BODY_DAMP + (TAIL_DAMP - BODY_DAMP) * ((i - HEAD_NODES - 1) / (N - HEAD_NODES - 2)) ** 1.5;
-          const pull = mul(cross(D[i], D[i - 1]), BODY_FREQ * BODY_FREQ);
-          W[i] = add(W[i], mul(sub(pull, mul(W[i], 2 * zeta * BODY_FREQ)), h));
-          const a = len(W[i]);
-          if (a > 1e-9) D[i] = norm(rotate(D[i], mul(W[i], 1 / a), a * h));
-        }
-      }
-    }
-    for (let i = HEAD_NODES + 1; i < N; i++) {
-      // (Never kinked: no joint bends further than MAX_JOINT.)
-      if (dot(D[i], D[i - 1]) < Math.cos(MAX_JOINT)) {
-        D[i] = rotate(D[i - 1], norm(cross(D[i - 1], D[i]), this.up), MAX_JOINT);
-        W[i] = mul(W[i], 0.5);
-      }
-      B[i] = add(B[i - 1], mul(D[i], seg));
-    }
-    // The swimming wave, across the body where it lies.
-    this.spine = [head];
-    this.lateral = [0];
-    const lambda = 0.95;
-    for (let i = 1; i < N; i++) {
-      const s = i / (N - 1);
-      const right = norm(cross(mul(D[i], -1), this.up), [1, 0, 0]);
-      const env = Math.max(0, (s - 0.2) / 0.8) ** 1.4;
-      const arg = this.phase - (2 * Math.PI * s) / lambda;
-      const off = this.amp * env * Math.sin(arg);
-      this.spine.push(add(B[i], mul(right, off)));
-      this.lateral.push(this.amp * env * Math.cos(arg) * 2 * Math.PI * this.freq);
-    }
+    const next = buildClownSpine({
+      dt,
+      head: this.head,
+      swing: this.swing,
+      lastHead: this.lastHead,
+      facing: this.facing,
+      up: this.up,
+      tl: this.TL,
+      phase: this.phase,
+      amp: this.amp,
+      freq: this.freq,
+      trail: this.trail,
+      bodyDir: this.bodyDir,
+      bodySpin: this.bodySpin,
+    });
+    this.spine = next.spine;
+    this.lateral = next.lateral;
+    this.lastHead = next.lastHead;
   }
 
   private updateFins(dt: number, hover: number, effort: number): void {
@@ -608,17 +545,6 @@ const PEEK = 0.03;
 const MAX_PITCH = 0.62;
 /** How much of the full bank into a turn they lean (a little: they keep nearly upright). */
 const ROLL = 0.4;
-/** The rigid head: spine nodes 0..HEAD_NODES. */
-const HEAD_NODES = 3;
-/** The body's swing after the head (each joint a damped spring towards the segment ahead of it):
- *  how quick (rad/s), and how damped (under 1: it overshoots a little, so a turn runs down the
- *  body as an S). */
-const BODY_FREQ = 14;
-const BODY_DAMP = 0.5;
-/** ...more damped towards the tail (the tail fin drags in the water, and it must not whip). */
-const TAIL_DAMP = 0.9;
-/** The most a joint bends (rad). */
-const MAX_JOINT = 0.3;
 /** Where along it (of its length, from the snout) the fish turns about, and how slowly (s) the
  *  head's swing out round it eases back. */
 const SWING_PIVOT = 0.28;

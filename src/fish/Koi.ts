@@ -23,7 +23,8 @@ import { KOI_SHAPE, KOI_SPINE, KOI_TEX_WIDTH } from './koiWGSL';
 import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
-import { add, approach, clamp, cross, dot, len, mul, norm, rotate, sub, wrap, type Vec3 } from '../math/vec3';
+import { add, approach, clamp, cross, dot, len, mul, norm, sub, wrap, type Vec3 } from '../math/vec3';
+import { buildKoiSpine, koiHalfThickness, pickKoiTarget } from './koiMotion';
 import { updateKoiBarbels, updateKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
 
 export type { Vec3 };
@@ -460,34 +461,16 @@ export class Koi implements Feeder {
 
   /** A point in the open water to swim towards: ahead-ish, so turns stay gentle arcs. */
   private pickTarget(env: KoiEnv): Vec3 {
-    const head = this.chain[0] ?? [0, 0, 0];
-    const h = this.heading();
-    // Around the water's actual centre (it moves when the globe is tilted), within its depth.
-    const c = this.sense?.centroid;
-    const yMid = c ? c[1] : 0.5 * (env.sandLevel + env.level);
-    const k = this.scale;
-    const yLo = Math.max(env.sandLevel + 0.15 * k, yMid - 0.1);
-    const yHi = Math.min(env.level - 0.19 * k, yMid + 0.1);
-    let best: Vec3 = [0, 0.5 * (yLo + yHi), 0];
-    let bestScore = -1e9;
-    for (let k = 0; k < 8; k++) {
-      const y = yLo + (yHi - yLo) * this.rand();
-      const rMax = Math.max(0.05, Math.sqrt(Math.max(env.radius * env.radius - y * y, 0)) - 0.22 * k);
-      const a = this.rand() * Math.PI * 2;
-      const rr = rMax * Math.sqrt(this.rand());
-      const cx = c ? clamp(c[0], -0.3, 0.3) : 0;
-      const cz = c ? clamp(c[2], -0.3, 0.3) : 0;
-      const p: Vec3 = [cx + rr * Math.cos(a), y, cz + rr * Math.sin(a)];
-      const pr = len(p);
-      if (pr > env.radius - 0.2 * k) continue;
-      const d = sub(p, head);
-      const dist = len(d);
-      const ahead = dot(norm(d), h);
-      const central = 1 - Math.hypot(p[0], p[2]) / Math.max(rMax + 0.22, 0.1);
-      const score = 0.6 * ahead + 2.0 * central + 0.6 * this.rand() - Math.abs(dist - 0.5) - (dist < 0.2 ? 2 : 0);
-      if (score > bestScore) { bestScore = score; best = p; }
-    }
-    return best;
+    return pickKoiTarget({
+      head: this.chain[0] ?? [0, 0, 0],
+      heading: this.heading(),
+      centroid: this.sense?.centroid,
+      radius: env.radius,
+      sandLevel: env.sandLevel,
+      level: env.level,
+      scale: this.scale,
+      rand: this.rand,
+    });
   }
 
   /** Where it steers for its food: where the flake will be a moment from now. */
@@ -504,10 +487,7 @@ export class Koi implements Feeder {
 
   /** Rough half thickness of the body at s (0 snout .. 1 tail tip), for collisions. */
   private halfThickness(s: number): number {
-    const sb = s * (1 + KOI_SHAPE.tail);
-    if (sb > 1) return 0.02 * this.LB;
-    const bump = Math.sin(Math.PI * Math.min(1, Math.max(0, sb)) ** 0.7);
-    return this.LB * (0.03 + 0.11 * bump);
+    return koiHalfThickness(s, this.LB);
   }
 
   // ------------------------------------------------------------------ pose
@@ -515,38 +495,18 @@ export class Koi implements Feeder {
   /** Spine with the swimming wave, the body frame along it, and the fish's up. */
   private buildPose(dt: number): void {
     void dt;
-    const N = KOI_SPINE;
-    const h = this.heading();
-    let right = cross(h, [0, 1, 0]);
-    right = len(right) < 1e-4 ? [0, 0, 1] : norm(right);
-    const up0 = cross(right, h);
-    // Lean into the turn: roll about the heading (a positive roll tips the back to the right).
-    this.up = norm(rotate(up0, h, this.roll));
-
-    const lambda = 0.95;
-    this.spine = [];
-    this.lateral = [];
-    for (let i = 0; i < N; i++) {
-      const s = i / (N - 1);
-      const a = this.chain[Math.max(0, i - 1)];
-      const b = this.chain[Math.min(N - 1, i + 1)];
-      const T = norm(sub(a, b)); // towards the head
-      const U = norm(sub(this.up, mul(T, dot(this.up, T))));
-      const L = cross(T, U); // the fish's right
-      const env = (0.02 - 0.0825 * s + 0.1625 * s * s) / 0.1;
-      const arg = this.phase - (2 * Math.PI * s) / lambda;
-      const off = this.amp * env * Math.sin(arg);
-      this.spine.push(add(this.chain[i], mul(L, off)));
-      this.lateral.push(this.amp * env * Math.cos(arg) * 2 * Math.PI * this.freq);
-    }
-    // The head is rigid (a skull, not a bending body): straighten the spine through it along
-    // the neck's direction, so turns and the swimming wave swing it as one piece.
-    const neck = 3;
-    const fwd = norm(sub(this.spine[neck - 1], this.spine[neck]));
-    for (let i = neck - 2; i >= 0; i--) {
-      this.spine[i] = add(this.spine[neck - 1], mul(fwd, (neck - 1 - i) * this.seg));
-      this.lateral[i] = this.lateral[neck - 1];
-    }
+    const next = buildKoiSpine({
+      heading: this.heading(),
+      roll: this.roll,
+      chain: this.chain,
+      seg: this.seg,
+      phase: this.phase,
+      amp: this.amp,
+      freq: this.freq,
+    });
+    this.up = next.up;
+    this.spine = next.spine;
+    this.lateral = next.lateral;
   }
 
   private updateFins(dt: number, env: KoiEnv): void {
