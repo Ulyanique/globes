@@ -24,6 +24,7 @@ import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
 import { add, approach, clamp, cross, dot, len, mul, norm, rotate, sub, wrap, type Vec3 } from '../math/vec3';
+import { fishBoxAxes, spineFrameAt, writeBoxFromAxes, writePairedFins, writeSpineCore } from './pose';
 
 export type { Vec3 };
 
@@ -564,14 +565,7 @@ export class Koi implements Feeder {
 
   /** Body frame at arc length a from the snout: position, tangent (towards the tail), up, right. */
   private frameAt(a: number): { p: Vec3; t: Vec3; u: Vec3; r: Vec3 } {
-    const f = clamp(a / this.seg, 0, KOI_SPINE - 1.001);
-    const i = Math.floor(f);
-    const w = f - i;
-    const p = add(mul(this.spine[i], 1 - w), mul(this.spine[i + 1], w));
-    const t = norm(sub(this.spine[i + 1], this.spine[i]));
-    const u = norm(sub(this.up, mul(t, dot(this.up, t))));
-    const r = cross(u, t); // with t pointing tailwards, u x t points to the fish's right
-    return { p, t, u, r };
+    return spineFrameAt(this.spine, this.up, this.seg, a, [0, 1, 0]);
   }
 
   private updateFins(dt: number, env: KoiEnv): void {
@@ -684,32 +678,13 @@ export class Koi implements Feeder {
   private writePose(): void {
     const d = this.data;
     const T = KOI_TEXEL;
-    const root = this.spine[6];
-    let c: Vec3 = [0, 0, 0];
-    for (const p of this.spine) c = add(c, p);
-    c = mul(c, 1 / KOI_SPINE);
-    let r = 0;
-    for (const p of this.spine) r = Math.max(r, len(sub(p, c)));
-    for (let i = 0; i < KOI_SPINE; i++) {
-      const p = sub(this.spine[i], root);
-      d.set([p[0], p[1], p[2], this.lateral[i]], 4 * i);
-    }
-    d.set([root[0], root[1], root[2], this.TL], 4 * T.root);
-    d.set([this.up[0], this.up[1], this.up[2], this.LB], 4 * T.up);
-    const cb = sub(c, root);
-    d.set([cb[0], cb[1], cb[2], r + 0.45 * this.LB], 4 * T.bound);
+    const root = writeSpineCore(d, 0, this.spine, this.lateral, this.up, this.TL, this.LB, 0.45);
     const hover = this.state === 'hover' ? 1 : 0;
     d.set([this.dorsal.raise, 0.12, this.dorsal.phase, 0.006 + 0.01 * hover], 4 * T.dorsal);
     d.set([this.caudal.spread, 0.1, this.caudal.phase, 0.005 + 0.004 * hover], 4 * T.caudal);
     d.set([this.anal.raise, 0.1, this.dorsal.phase + 1.3, 0.004 + 0.006 * hover], 4 * T.anal);
     d.set([this.gape, this.visible ? 1 : 0, this.time % 1000, 0], 4 * T.misc);
-    for (let k = 0; k < 4; k++) {
-      const f = this.paired[k];
-      const o = sub(f.origin, root);
-      d.set([o[0], o[1], o[2], f.length * this.LB], 4 * (T.fins + 3 * k));
-      d.set([f.span[0], f.span[1], f.span[2], f.flex], 4 * (T.fins + 3 * k + 1));
-      d.set([f.chord[0], f.chord[1], f.chord[2], f.phase], 4 * (T.fins + 3 * k + 2));
-    }
+    writePairedFins(d, 0, root, this.LB, this.paired);
     for (let k = 0; k < 4; k++) {
       const b = sub(this.barbelBase[k] ?? this.spine[0], root);
       const t = sub(this.barbelTips[k] ?? this.spine[0], root);
@@ -727,12 +702,7 @@ export class Koi implements Feeder {
   private writeBox(): void {
     const N = KOI_SPINE;
     const sp = this.spine;
-    const X = norm(sub(sp[0], sp[N - 1]));
-    let Y = sub(this.up, mul(X, dot(this.up, X)));
-    if (len(Y) < 1e-4) Y = cross(X, Math.abs(X[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1]);
-    Y = norm(Y);
-    const Z = cross(X, Y);
-    const axes = [X, Y, Z];
+    const axes = fishBoxAxes(sp, this.up, [0, 1, 0]);
     const R = 0.5 * this.LB;
     const lo = [Infinity, Infinity, Infinity];
     const hi = [-Infinity, -Infinity, -Infinity];
@@ -746,16 +716,7 @@ export class Koi implements Feeder {
         hi[a] = Math.max(hi[a], c + pad);
       }
     }
-    let centre: Vec3 = [0, 0, 0];
-    let voxel = 0;
-    for (let a = 0; a < 3; a++) {
-      centre = add(centre, mul(axes[a], 0.5 * (lo[a] + hi[a])));
-      voxel = Math.max(voxel, (hi[a] - lo[a]) / KOI_FIELD[a]);
-    }
-    const d = this.data;
-    const T = KOI_TEXEL;
-    d.set([centre[0], centre[1], centre[2], voxel], 4 * T.box);
-    for (let a = 0; a < 3; a++) d.set([axes[a][0], axes[a][1], axes[a][2], 0.5 * (hi[a] - lo[a])], 4 * (T.box + 1 + a));
+    writeBoxFromAxes(this.data, 0, axes, lo, hi, KOI_FIELD);
   }
 
   /** Debug summary. */

@@ -22,8 +22,10 @@ import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
 import { add, approach, clamp, cross, dot, len, mul, norm as normVec, rotate, smooth01, sub, type Vec3 } from '../math/vec3';
+import { Crown, clownSection } from './clownShape';
+import { fishBoxAxes, spineFrameAt, writeBoxFromAxes, writePairedFins, writeSpineCore } from './pose';
 
-export type { Vec3 };
+export { Crown, type Vec3 };
 
 /** What the fish need to know of the world each frame. */
 export interface ReefFishEnv {
@@ -45,62 +47,6 @@ export const CLOWN_PROBES = 16;
 type State = 'peek' | 'shift' | 'venture' | 'return' | 'hide' | 'feed';
 
 const norm = (a: Vec3, fallback: Vec3 = [1, 0, 0]): Vec3 => normVec(a, fallback);
-
-/** The body's profile (as clown_prof in clownWGSL.ts): value at s (0 snout .. 1 tail base). */
-function prof(s: number, m: number, p: number, e: number, blunt: number): number {
-  if (s <= 0) return 0;
-  if (s < p) {
-    const x = s / p;
-    return m * Math.max(x * (2 - x), 1e-5) ** blunt;
-  }
-  if (s < 1) return e + (m - e) * 0.5 * (1 + Math.cos((Math.PI * (s - p)) / (1 - p)));
-  return e;
-}
-
-/** Half width, half height and centre height of the body at s (body lengths; as clown_section). */
-function section(s: number): [number, number, number] {
-  const top = prof(s, 0.235, 0.37, 0.085, 0.36);
-  const bot = prof(s, 0.205, 0.43, 0.08, 0.4);
-  return [prof(s, 0.098, 0.3, 0.033, 0.42), 0.5 * (top + bot), 0.5 * (top - bot)];
-}
-
-/** Where the crown of tentacles ends, round the anemone: the height of the tentacles' tips above
- *  the foot by their distance from its axis, and the foot (globe frame). */
-export class Crown {
-  readonly foot: Vec3;
-  private readonly top: number[] = [];
-  private static readonly BINS = 24;
-  private static readonly REACH = 0.48;
-
-  constructor(anemone: AnemoneData) {
-    this.foot = [...anemone.foot];
-    const sums = new Array<number[]>(Crown.BINS).fill([]).map(() => [] as number[]);
-    const T = anemone.tentacleCount;
-    const nodes = anemone.nodeCount / T;
-    for (let t = 0; t < T; t++) {
-      const k = (t + 1) * nodes - 1;
-      const x = anemone.pos[4 * k] - this.foot[0];
-      const y = anemone.pos[4 * k + 1] - this.foot[1];
-      const z = anemone.pos[4 * k + 2] - this.foot[2];
-      const b = Math.min(Crown.BINS - 1, Math.floor((Math.hypot(x, z) / Crown.REACH) * Crown.BINS));
-      sums[b].push(y);
-    }
-    // (Most of the tips, not the tallest stray: three quarters of the way up.)
-    let last = 0.2;
-    for (let b = 0; b < Crown.BINS; b++) {
-      const v = sums[b].sort((a, c) => a - c);
-      if (v.length > 0) last = v[Math.floor(v.length * 0.75)];
-      this.top.push(last);
-    }
-  }
-
-  /** Height of the crown above the foot at distance rho from the axis. */
-  height(rho: number): number {
-    const g = clamp((rho / Crown.REACH) * Crown.BINS - 0.5, 0, Crown.BINS - 1.001);
-    const i = Math.floor(g);
-    return this.top[i] + (this.top[i + 1] - this.top[i]) * (g - i);
-  }
-}
 
 interface PairedFin {
   side: number;
@@ -648,14 +594,7 @@ export class Clownfish implements Feeder {
 
   /** The body's frame at arc length a from the snout. */
   private frameAt(a: number): { p: Vec3; t: Vec3; u: Vec3; r: Vec3 } {
-    const seg = this.TL / (KOI_SPINE - 1);
-    const f = clamp(a / seg, 0, KOI_SPINE - 1.001);
-    const i = Math.floor(f);
-    const w = f - i;
-    const p = add(mul(this.spine[i], 1 - w), mul(this.spine[i + 1], w));
-    const t = norm(sub(this.spine[i + 1], this.spine[i]));
-    const u = norm(sub(this.up, mul(t, dot(this.up, t))));
-    return { p, t, u, r: cross(u, t) };
+    return spineFrameAt(this.spine, this.up, this.TL / (KOI_SPINE - 1), a, [1, 0, 0]);
   }
 
   private updateFins(dt: number, hover: number, effort: number): void {
@@ -685,65 +624,39 @@ export class Clownfish implements Feeder {
   writePose(d: Float32Array): void {
     const T = KOI_TEXEL;
     const o = 4 * KOI_TEX_WIDTH * this.row;
-    const root = this.spine[6];
-    let c: Vec3 = [0, 0, 0];
-    for (const p of this.spine) c = add(c, p);
-    c = mul(c, 1 / KOI_SPINE);
-    let r = 0;
-    for (const p of this.spine) r = Math.max(r, len(sub(p, c)));
-    for (let i = 0; i < KOI_SPINE; i++) {
-      const p = sub(this.spine[i], root);
-      d.set([p[0], p[1], p[2], this.lateral[i]], o + 4 * i);
-    }
-    d.set([root[0], root[1], root[2], this.TL], o + 4 * T.root);
-    d.set([this.up[0], this.up[1], this.up[2], this.LB], o + 4 * T.up);
-    const cb = sub(c, root);
-    d.set([cb[0], cb[1], cb[2], r + 0.5 * this.LB], o + 4 * T.bound);
+    const root = writeSpineCore(d, o, this.spine, this.lateral, this.up, this.TL, this.LB, 0.5);
     const hover = this.state === 'peek' || this.state === 'hide' ? 1 : 0;
     d.set([0.95, 0.1, this.finPhase * 0.5, 0.004 + 0.006 * hover], o + 4 * T.dorsal);
     d.set([0.9, 0.08, this.finPhase * 0.6, 0.004 + 0.004 * hover], o + 4 * T.caudal);
     d.set([0.95, 0.08, this.finPhase * 0.5 + 1.3, 0.003 + 0.004 * hover], o + 4 * T.anal);
     d.set([this.mouth, this.eye[0], this.time % 1000, this.eye[1]], o + 4 * T.misc);
-    this.paired.forEach((f, k) => {
-      const fo = sub(f.origin, root);
-      d.set([fo[0], fo[1], fo[2], f.length * this.LB], o + 4 * (T.fins + 3 * k));
-      d.set([f.span[0], f.span[1], f.span[2], f.flex], o + 4 * (T.fins + 3 * k + 1));
-      d.set([f.chord[0], f.chord[1], f.chord[2], this.finPhase + k], o + 4 * (T.fins + 3 * k + 2));
-    });
+    writePairedFins(d, o, root, this.LB, this.paired.map((f, k) => ({
+      origin: f.origin,
+      length: f.length,
+      span: f.span,
+      flex: f.flex,
+      chord: f.chord,
+      phase: this.finPhase + k,
+    })));
     this.writeBox(d, o);
   }
 
   /** The box its shape is baked into (as the koi's): along the chord from tail to snout, its up,
    *  its right; padded for the fins. */
   private writeBox(d: Float32Array, o: number): void {
-    const N = KOI_SPINE;
-    const sp = this.spine;
-    const X = norm(sub(sp[0], sp[N - 1]));
-    let Y = sub(this.up, mul(X, dot(this.up, X)));
-    if (len(Y) < 1e-4) Y = cross(X, Math.abs(X[0]) < 0.9 ? [1, 0, 0] : [0, 0, 1]);
-    Y = norm(Y);
-    const Z = cross(X, Y);
-    const axes = [X, Y, Z];
+    const axes = fishBoxAxes(this.spine, this.up, [1, 0, 0]);
     // (Up and down: the body's depth and its fins; sideways: the pectorals, rowing out.)
     const pad = [0.12 * this.LB, 0.5 * this.LB, 0.36 * this.LB];
     const lo = [Infinity, Infinity, Infinity];
     const hi = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < N; i++) {
+    for (let i = 0; i < KOI_SPINE; i++) {
       for (let a = 0; a < 3; a++) {
-        const v = dot(sp[i], axes[a]);
+        const v = dot(this.spine[i], axes[a]);
         lo[a] = Math.min(lo[a], v - pad[a]);
         hi[a] = Math.max(hi[a], v + pad[a]);
       }
     }
-    let centre: Vec3 = [0, 0, 0];
-    let voxel = 0;
-    for (let a = 0; a < 3; a++) {
-      centre = add(centre, mul(axes[a], 0.5 * (lo[a] + hi[a])));
-      voxel = Math.max(voxel, (hi[a] - lo[a]) / CLOWN_FIELD[a]);
-    }
-    const T = KOI_TEXEL;
-    d.set([centre[0], centre[1], centre[2], voxel], o + 4 * T.box);
-    for (let a = 0; a < 3; a++) d.set([axes[a][0], axes[a][1], axes[a][2], 0.5 * (hi[a] - lo[a])], o + 4 * (T.box + 1 + a));
+    writeBoxFromAxes(d, o, axes, lo, hi, CLOWN_FIELD);
   }
 
   /** Its body as the tentacles feel it (FISH_TEXELS vec4s at offset o, see reefShared.ts):
@@ -756,7 +669,7 @@ export class Clownfish implements Feeder {
     for (let i = 0; i < FISH_POINTS; i++) {
       const s = i / (FISH_POINTS - 1);
       const f = this.frameAt(s * this.LB);
-      const [hw, hh, zc] = section(Math.min(Math.max(s, 0.04), 0.98));
+      const [hw, hh, zc] = clownSection(Math.min(Math.max(s, 0.04), 0.98));
       const p = add(f.p, mul(f.u, zc * this.LB));
       out.set([p[0], p[1], p[2], hw * this.LB], o + 4 * i);
       out.set([f.u[0], f.u[1], f.u[2], hh * this.LB], o + 4 * (FISH_POINTS + i));
