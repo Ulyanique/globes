@@ -2,21 +2,27 @@
 // See docs/architecture.md for the method; kernels live in ./shaders and helpers in ./fluid.
 
 import type { GlobeConfig, LightConfig, SimConfig } from '../config';
-import { KOI_FIELD } from '../fish/koiWGSL';
 import { CLOWN_FIELD, CLOWN_FISH } from '../fish/clownWGSL';
+import { KOI_FIELD } from '../fish/koiWGSL';
 import type { KoiSense } from '../fish/Koi';
 import type { KelpForest } from '../kelp/KelpForest';
-import { KELP_GRID, KELP_SHADE_GRID } from '../kelp/kelpShared';
 import type { Reef } from '../reef/Reef';
-import { BODY_VERTS } from '../reef/anemone';
-import { FISH_POINTS, MAX_FISH, REEF_GRID } from '../reef/reefShared';
 import { Foam, FOAM_CTRL_QUEUE } from './Foam';
 import { Splash } from './Splash';
 import { hasRayTracing } from '../rt/rt';
 import { RtScene } from '../rt/RtScene';
-import { BLUR_RUN } from './fluid/blur';
-import { createSimBuffers, READBACK_RT, READBACK_SIZE, type StagingSlot } from './fluid/buffers';
+import { createSimBuffers, type StagingSlot } from './fluid/buffers';
 import { readFluidDebugStats } from './fluid/debug';
+import {
+  cellGroups,
+  computeBackRotation,
+  computeSubsteps,
+  faceGroups,
+  particleGroups,
+  redBlackGroups,
+  sandGroups,
+  type Dispatch,
+} from './fluid/dispatch';
 import { createSimKernels, type Kernel } from './fluid/kernels';
 import {
   PARAMS_SIZE,
@@ -28,16 +34,23 @@ import {
   type Rotation,
   type Vec3,
 } from './fluid/params';
+import {
+  encodeCausticsPass,
+  encodeClownBakePass,
+  encodeDensityPass,
+  encodeKelpBuildPass,
+  encodeKoiBakePass,
+  encodeReefBuildPass,
+  encodeRtPass,
+  type PassRunner,
+} from './fluid/passes';
 import { GpuProfiler } from './fluid/profiler';
+import { encodeFluidReadback, startFluidReadback } from './fluid/readback';
 import { computeSeedPlan, fillHeight, type SeedDomain, type SeedPlan } from './fluid/seed';
 
 export { fillHeight, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 };
 
-type Dispatch = [number, number, number];
 const IDENTITY: Rotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-
-/** The pressure solve's tiles' y and z (common.wgsl: PRESSURE_TILE_Y, PRESSURE_TILE_Z). */
-const PRESSURE_TILE = [8, 4];
 /** The particles are sorted again once the fastest may have gone this many cells. */
 const SORT_DRIFT = 1;
 
@@ -441,27 +454,14 @@ export class FluidSim {
     // of them (more would make the next frame slower still). (Rounded down: to the nearest, a frame
     // a little over two substeps' worth took three shorter ones, and the next frame, slower, three
     // again: mid-shake, two frames in three.)
-    const speed = this.maxSpeed + Math.hypot(bodyAccel[0], bodyAccel[1], bodyAccel[2]) * dt;
-    const want = Math.max(cfg.minSubsteps, Math.ceil((speed * dt) / cfg.stepReach));
-    const steps = Math.min(
-      cfg.maxSubsteps,
-      Math.max(Math.ceil(dt / cfg.maxSubstepDt), Math.min(want, Math.max(1, Math.floor(dt / cfg.minSubstepDt + 1e-6)))),
-    );
-    const sdt = dt / steps;
+    const { steps, sdt, speed } = computeSubsteps(dt, this.maxSpeed, bodyAccel, cfg);
     this.lastSubsteps = steps;
     this.frameIndex = (this.frameIndex + 1) % 16777216;
     this.time = (this.time + frameDt) % 10000;
     this.simulated += dt;
 
     // Rotation carrying this frame's positions back to the previous frame's: R_prev * R_now^T.
-    const pr = this.prevRotation;
-    for (let c = 0; c < 3; c++) {
-      for (let r = 0; r < 3; r++) {
-        let v = 0;
-        for (let k = 0; k < 3; k++) v += pr[k * 3 + r] * rotation[k * 3 + c];
-        this.back[c * 3 + r] = v;
-      }
-    }
+    computeBackRotation(this.prevRotation, rotation, this.back);
     this.prevRotation.set(Array.from({ length: 9 }, (_, k) => rotation[k]));
     this.globeRotation.set(Array.from({ length: 9 }, (_, k) => rotation[k]));
 
@@ -779,153 +779,66 @@ export class FluidSim {
     this.device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
   }
 
+  private passRunner(): PassRunner {
+    return {
+      buffers: this.buffers,
+      profiler: this.profiler,
+      cur: this.cur,
+      sorted: this.sorted,
+      n: this.n,
+      renderN: this.renderN,
+      renderScale: this.cfg.renderScale,
+      particleCount: this.particleCount,
+      causticRays: this.light.causticRays,
+      causticN: this.causticN,
+      lightN: this.lightN,
+      run: (pass, name, groups, set) => this.run(pass, name, groups, set),
+    };
+  }
+
   /** texture: into the 3D texture too (a frame's last substep, and new water). */
   private encodeDensity(enc: GPUCommandEncoder, texture = true): void {
-    enc.clearBuffer(this.buffers.dens);
-    let pass = this.profiler.beginPass(enc, 'density field');
-    // (By blocks once the particles are sorted: splat.wgsl's arrays are sized for renderScale 2.)
-    if (this.sorted && this.cfg.renderScale === 2) {
-      const nb = Math.ceil(this.n / SORT_BLOCK);
-      this.run(pass, 'splatBlock', [nb, nb, nb], this.cur);
-    } else {
-      this.run(pass, 'splat', this.particleGroups(), this.cur);
-    }
-    if (this.profiler.fine) {
-      pass.end();
-      pass = this.profiler.beginPass(enc, 'density blur');
-    }
-    const m = this.renderN;
-    this.run(pass, texture ? 'blurTex' : 'blur', [Math.ceil(m / 16), Math.ceil(m / 16), Math.ceil(m / BLUR_RUN)]);
-    pass.end();
+    encodeDensityPass(this.passRunner(), enc, texture);
   }
 
-  /** The koi's shape into its field (from its pose, written by Koi.ts before this frame's
-   *  step). */
   private encodeKoiBake(enc: GPUCommandEncoder): void {
-    const pass = this.profiler.beginPass(enc, 'koi bake');
-    this.run(pass, 'koiBake', [KOI_FIELD[0] / 4, KOI_FIELD[1] / 4, KOI_FIELD[2] / 4]);
-    pass.end();
+    encodeKoiBakePass(this.passRunner(), enc);
   }
 
-  /** The clownfish's shapes into their fields (from their poses, written before this frame's
-   *  step). */
   private encodeClownBake(enc: GPUCommandEncoder): void {
-    const pass = this.profiler.beginPass(enc, 'clownfish bake');
-    this.run(pass, 'clownBake', [CLOWN_FIELD[0] / 4, CLOWN_FIELD[1] / 4, (CLOWN_FIELD[2] * CLOWN_FISH) / 4]);
-    pass.end();
+    encodeClownBakePass(this.passRunner(), enc);
   }
 
-  /** The kelp's shape for the renderer (its primitives, listed by grid cell) and its shadow for
-   *  the photon tracer. */
   private encodeKelpBuild(enc: GPUCommandEncoder): void {
-    const k = this.kelp!;
-    const kb = k.buffers;
-    enc.clearBuffer(kb.cellCount);
-    enc.clearBuffer(kb.refTotal);
-    enc.clearBuffer(kb.shadeAcc);
-    const pass = this.profiler.beginPass(enc, 'kelp build');
-    const pg: Dispatch = [Math.ceil(k.data.primCount / 64), 1, 1];
-    this.run(pass, 'kelpPrims', pg);
-    const cg = KELP_GRID / 4;
-    this.run(pass, 'kelpAlloc', [cg, cg, cg]);
-    this.run(pass, 'kelpFill', pg);
-    const sg = KELP_SHADE_GRID / 4;
-    this.run(pass, 'kelpShade', [sg, sg, sg]);
-    pass.end();
+    encodeKelpBuildPass(this.passRunner(), enc, this.kelp!);
   }
 
-  /** The anemone's shape for the renderer (its primitives, listed by grid cell) and its shadow,
-   *  and the clownfish's, for the photon tracer. */
   private encodeReefBuild(enc: GPUCommandEncoder): void {
-    const r = this.reef!;
-    const rb = r.buffers;
-    enc.clearBuffer(rb.cellCount);
-    enc.clearBuffer(rb.refTotal);
-    enc.clearBuffer(rb.shadeAcc);
-    const pass = this.profiler.beginPass(enc, 'reef build');
-    this.run(pass, 'reefVerts', [Math.ceil((BODY_VERTS + MAX_FISH * (FISH_POINTS - 1)) / 64), 1, 1]);
-    const pg: Dispatch = [Math.ceil(r.data.primCount / 64), 1, 1];
-    this.run(pass, 'reefPrims', pg);
-    const cg = REEF_GRID / 4;
-    this.run(pass, 'reefAlloc', [cg, cg, cg]);
-    this.run(pass, 'reefFill', pg);
-    const sg = r.shadeTexture.width / 4;
-    this.run(pass, 'reefShade', [sg, sg, sg]);
-    pass.end();
+    encodeReefBuildPass(this.passRunner(), enc, this.reef!);
   }
 
-  /** The scene for the ray tracing hardware (rt/RtScene.ts), from this frame's water and bed: the
-   *  regions' faces, and the structures over them. edges: the globe shown has an edge pass (the
-   *  kelp's and the reef's). */
   private encodeRt(enc: GPUCommandEncoder, edges: boolean): void {
-    const rt = this.rt!;
-    rt.writeParams(edges);
-    const pass = this.profiler.beginPass(enc, 'rt regions');
-    const nb = this.renderN / rt.brick;
-    this.run(pass, 'rtColumns', [Math.ceil(nb / 8), Math.ceil(nb / 8), 1]);
-    const g = Math.ceil(nb / 4);
-    this.run(pass, 'rtFlags', [g, g, g]);
-    this.run(pass, 'rtFaces', [g, g, g]);
-    this.run(pass, 'rtFacesTail', [Math.ceil(rt.regions.capacity / 64), 1, 1]);
-    this.run(pass, 'rtFacesEnd', [1, 1, 1]);
-    pass.end();
-    rt.encodeBuilds(enc);
+    encodeRtPass(this.passRunner(), enc, this.rt!, edges);
   }
 
-  /** Sun photons through glass and the final water surface of the frame, onto the sand. */
   private encodeCaustics(enc: GPUCommandEncoder): void {
-    enc.clearBuffer(this.buffers.causticAcc);
-    enc.clearBuffer(this.buffers.lightAcc);
-    const pass = this.profiler.beginPass(enc, 'photons');
-    const rays = Math.ceil(this.light.causticRays / 16);
-    this.run(pass, 'caustics', [rays, rays, 1]);
-    const cg = Math.ceil(this.causticN / 16);
-    this.run(pass, 'causticResolve', [cg, cg, 1]);
-    const lg = Math.ceil(this.lightN / 4);
-    this.run(pass, 'lightResolve', [lg, lg, lg]);
-    pass.end();
+    encodeCausticsPass(this.passRunner(), enc);
   }
 
   private encodeReadback(enc: GPUCommandEncoder): void {
-    const slot = this.staging.find((s) => !s.busy);
-    if (!slot) return;
-    slot.busy = true;
-    slot.time = this.simulated;
-    enc.copyBufferToBuffer(this.buffers.stats, 0, slot.buffer, 0, 16);
-    enc.copyBufferToBuffer(this.buffers.probeOut, 0, slot.buffer, 16, PROBES * 32);
-    enc.copyBufferToBuffer(this.buffers.centroidAcc, 0, slot.buffer, 16 + PROBES * 32, 16);
-    if (this.rt) enc.copyBufferToBuffer(this.rt.regions.counts, 0, slot.buffer, READBACK_RT, 16);
-    this.pendingReadback = slot;
+    const slot = encodeFluidReadback(enc, this.staging, this.buffers, this.rt ? this.rt.regions.counts : null, this.simulated);
+    if (slot) this.pendingReadback = slot;
   }
 
   private startReadback(): void {
     const slot = this.pendingReadback;
     if (!slot) return;
     this.pendingReadback = null;
-    slot.buffer
-      .mapAsync(GPUMapMode.READ)
-      .then(() => {
-        const all = slot.buffer.getMappedRange(0, READBACK_SIZE);
-        const maxSq = new Float32Array(all, 0, 4)[0];
-        this.maxSpeed = Math.sqrt(Math.max(0, maxSq));
-        const pr = new Float32Array(all, 16, PROBES * 8);
-        const probes = new Float32Array(PROBES * 4);
-        const sandH = new Float32Array(PROBES);
-        for (let k = 0; k < PROBES; k++) {
-          probes.set(pr.subarray(8 * k, 8 * k + 4), 4 * k);
-          sandH[k] = pr[8 * k + 4];
-        }
-        const ca = new Int32Array(all, 16 + PROBES * 32, 4);
-        const count = Math.max(1, ca[3]);
-        this.koiSense = { probes, sand: sandH, centroid: [ca[0] / 256 / count, ca[1] / 256 / count, ca[2] / 256 / count], time: slot.time };
-        // (counts[2]: the frame's whole count, rt_regions.wgsl.)
-        this.rt?.observe(new Uint32Array(all, READBACK_RT, 4)[2]);
-        slot.buffer.unmap();
-        slot.busy = false;
-      })
-      .catch(() => {
-        slot.busy = false;
-      });
+    startFluidReadback(slot, ({ maxSpeed, sense, rtCount }) => {
+      this.maxSpeed = maxSpeed;
+      this.koiSense = sense;
+      this.rt?.observe(rtCount);
+    });
   }
 
   private run(pass: GPUComputePassEncoder, name: string, groups: Dispatch, set = 0): void {
@@ -935,30 +848,23 @@ export class FluidSim {
     pass.dispatchWorkgroups(groups[0], groups[1], groups[2]);
   }
 
-  /** The pressure solve's workgroups: a tile of 16 x PRESSURE_TILE_Y x PRESSURE_TILE_Z cells each
-   *  (pressure.wgsl). */
   private redBlackGroups(): Dispatch {
-    const n = this.n;
-    return [Math.ceil(n / 16), Math.ceil(n / PRESSURE_TILE[0]), Math.ceil(n / PRESSURE_TILE[1])];
+    return redBlackGroups(this.n);
   }
 
   private particleGroups(): Dispatch {
-    const groups = Math.ceil(this.particleCount / 256);
-    const x = Math.min(groups, 65535);
-    return [x, Math.ceil(groups / x), 1];
+    return particleGroups(this.particleCount);
   }
 
   private faceGroups(): Dispatch {
-    const s = this.s;
-    return [Math.ceil(s / 8), Math.ceil(s / 8), Math.ceil((3 * s) / 4)];
+    return faceGroups(this.s);
   }
 
   private cellGroups(): Dispatch {
-    const n = this.n;
-    return [Math.ceil(n / 8), Math.ceil(n / 8), Math.ceil(n / 4)];
+    return cellGroups(this.n);
   }
 
   private sandGroups(): Dispatch {
-    return [Math.ceil(this.sandN / 16), Math.ceil(this.sandN / 16), 1];
+    return sandGroups(this.sandN);
   }
 }

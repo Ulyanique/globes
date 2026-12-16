@@ -317,4 +317,65 @@ describe('FluidSim extracted helpers', () => {
       globalThis.GPUMapMode = prevMap;
     }
   });
+
+  it('dispatch helpers compute grid dimensions, substeps, and relative rotations', async () => {
+    await withVite(async (load) => {
+      const {
+        redBlackGroups,
+        particleGroups,
+        faceGroups,
+        cellGroups,
+        sandGroups,
+        computeSubsteps,
+        computeBackRotation,
+      } = await load('/src/sim/fluid/dispatch.ts');
+
+      assert.deepEqual(redBlackGroups(64), [4, 8, 16]);
+      assert.deepEqual(particleGroups(0), [1, 0, 1]);
+      assert.deepEqual(particleGroups(256 * 70000), [65535, 2, 1]);
+      assert.deepEqual(faceGroups(65), [9, 9, 49]);
+      assert.deepEqual(cellGroups(64), [8, 8, 16]);
+      assert.deepEqual(sandGroups(64), [4, 4, 1]);
+
+      const stepRes = computeSubsteps(0.016, 2, [0, 9.8, 0], {
+        minSubsteps: 1,
+        maxSubsteps: 4,
+        stepReach: 0.01,
+        maxSubstepDt: 0.02,
+        minSubstepDt: 0.004,
+      });
+      assert.equal(stepRes.steps, 4);
+      assert.equal(stepRes.sdt, 0.004);
+
+      const id = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+      const rot90 = [0, 1, 0, -1, 0, 0, 0, 0, 1];
+      const out = new Float32Array(9);
+      computeBackRotation(id, rot90, out);
+      assert.deepEqual(Array.from(out), [0, -1, 0, 1, 0, 0, 0, 0, 1]);
+    });
+  });
+
+  it('parseFluidReadback extracts maxSpeed, KoiSense probes/sand/centroid, and rtCount', async () => {
+    await withVite(async (load) => {
+      const { READBACK_RT, READBACK_SIZE } = await load('/src/sim/fluid/buffers.ts');
+      const { PROBES } = await load('/src/sim/fluid/params.ts');
+      const { parseFluidReadback } = await load('/src/sim/fluid/readback.ts');
+
+      const buf = new ArrayBuffer(READBACK_SIZE);
+      new Float32Array(buf, 0, 1)[0] = 9;
+      const pr = new Float32Array(buf, 16, PROBES * 8);
+      pr[0] = 1; pr[1] = 2; pr[2] = 3; pr[3] = 4; pr[4] = -0.5;
+      const ca = new Int32Array(buf, 16 + PROBES * 32, 4);
+      ca[0] = 256; ca[1] = -512; ca[2] = 128; ca[3] = 2;
+      new Uint32Array(buf, READBACK_RT, 4)[2] = 42;
+
+      const parsed = parseFluidReadback(buf, 1.25);
+      assert.equal(parsed.maxSpeed, 3);
+      assert.deepEqual(Array.from(parsed.sense.probes.slice(0, 4)), [1, 2, 3, 4]);
+      assert.equal(parsed.sense.sand[0], -0.5);
+      assert.deepEqual(parsed.sense.centroid, [0.5, -1, 0.25]);
+      assert.equal(parsed.sense.time, 1.25);
+      assert.equal(parsed.rtCount, 42);
+    });
+  });
 });
