@@ -94,7 +94,10 @@ export class Splash {
     share: number,
   ) {
     const q = new URLSearchParams(location.search);
-    const scale = (q.get('splash') ?? '').split(',').map((v) => (v === '' || !Number.isFinite(Number(v)) ? 1 : Number(v)));
+    const scale = (q.get('splash') ?? '').split(',').map((v) => {
+      const n = Number(v);
+      return v === '' || !Number.isFinite(n) ? 1 : Math.max(0, n);
+    });
     this.bubbleRate = BUBBLE_RATE * share * (scale[0] ?? 1);
     this.sprayRate = SPRAY_RATE * share * (scale[1] ?? 1);
     const tune = q.get('drops')?.split(',') ?? [];

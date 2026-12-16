@@ -63,7 +63,8 @@ const RECOVERIES_KEY = 'globes-recoveries';
 function recover(): void {
   let times: number[] = [];
   try {
-    times = JSON.parse(sessionStorage.getItem(RECOVERIES_KEY) ?? '[]') as number[];
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(RECOVERIES_KEY) ?? '[]');
+    times = Array.isArray(parsed) ? parsed.filter((t): t is number => typeof t === 'number' && Number.isFinite(t)) : [];
   } catch {
     times = [];
   }

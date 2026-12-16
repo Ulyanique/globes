@@ -73,7 +73,12 @@ async function createAppWindow(globe) {
     webPreferences,
   });
   if (!hidden) win.once('ready-to-show', () => win.show());
-  await win.loadURL(await pageUrl(globe ? { globe } : {}));
+  try {
+    await win.loadURL(await pageUrl(globe ? { globe } : {}));
+  } catch (err) {
+    if (!win.isDestroyed()) win.destroy();
+    throw err;
+  }
   return win;
 }
 
@@ -96,7 +101,12 @@ async function createDesktopWindow(globe) {
     webPreferences,
   });
   win.once('ready-to-show', () => win.show());
-  await win.loadURL(await pageUrl({ mode: 'desktop', globe }));
+  try {
+    await win.loadURL(await pageUrl({ mode: 'desktop', globe }));
+  } catch (err) {
+    if (!win.isDestroyed()) win.destroy();
+    throw err;
+  }
   return win;
 }
 
@@ -108,7 +118,14 @@ ipcMain.handle('globes:add-to-desktop', async (event, globe) => {
   const viewer = BrowserWindow.fromWebContents(event.sender);
   const done = createDesktopWindow(globe);
   viewer?.close();
-  await done;
+  try {
+    await done;
+  } catch (err) {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      await createAppWindow(globe).catch((e) => console.error('[globes] failed to restore viewer:', e));
+    }
+    throw err;
+  }
 });
 
 // The desktop globe's page asks for what lies behind it (the wallpaper) and where it is.
@@ -125,8 +142,12 @@ ipcMain.handle('globes:desktop-menu', (event, globe) => {
     {
       label: 'Open Globes',
       click: async () => {
-        await createAppWindow(DESKTOP_GLOBES.has(globe) ? globe : undefined);
-        win.close();
+        try {
+          await createAppWindow(DESKTOP_GLOBES.has(globe) ? globe : undefined);
+          win.close();
+        } catch (err) {
+          console.error('[globes] failed to open viewer:', err);
+        }
       },
     },
     { type: 'separator' },

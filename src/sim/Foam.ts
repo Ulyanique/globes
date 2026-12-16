@@ -127,13 +127,15 @@ export class Foam {
     });
     const share = (h / this.m) ** 3 / particlesPerCell / DESIGN_VOLUME;
     this.share = share;
-    const num = (key: string, fallback: number) => {
-      const v = Number(q.get(key) ?? fallback);
-      return Number.isFinite(v) ? v : fallback;
+    const num = (key: string, fallback: number, max = Infinity) => {
+      const raw = q.get(key);
+      if (raw === null || raw === '') return fallback;
+      const v = Number(raw);
+      return Number.isFinite(v) ? Math.min(max, Math.max(0, v)) : fallback;
     };
     this.foamRate = num('foamrate', FOAM_RATE) * share;
     this.bubbleRate = num('bubblerate', BUBBLE_RATE) * share;
-    this.boilChance = num('boilrate', BOIL_CHANCE);
+    this.boilChance = num('boilrate', BOIL_CHANCE, 1);
     this.binN = Math.ceil((2 * radius) / (BIN * this.m));
     this.boilN = Math.ceil((2 * radius) / (BOIL_CELL * this.m));
     const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
