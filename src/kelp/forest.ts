@@ -14,13 +14,15 @@
 
 import { mulberry32 } from '../math/random';
 import { add, cross, dot, len, mul, sub, unit as norm, type Vec3 } from '../math/vec3';
+import { BLADE_ROWS, bladeRowWidth, bladeShape, plantsOf } from './kelpGeometry';
+
+export { BLADE_ROWS, bladeRowWidth, bladeShape };
 
 /** Nodes per stipe (the anchor below the sand is the first). */
 export const STIPE_NODES = 40;
 /** Capsules each stipe link is drawn with, along a smooth curve through the nodes. */
 export const STIPE_SUBDIV = 3;
 /** A blade: rows of cloth particles from its base to its tip, this many across. */
-export const BLADE_ROWS = 7;
 export const BLADE_COLS = 3;
 /** Particles per blade: the end of its stalk (its bladders hang on the stalk), then the cloth. */
 export const BLADE_NODES = 1 + BLADE_ROWS * BLADE_COLS;
@@ -42,47 +44,6 @@ export const PRIM_BLADE = 2;
 export const STALK_PIECE = 7;
 /** No node (a stipe's anchor has no parent; a tip no child). */
 export const NONE = 0xffffffff;
-
-/** Where the kelp grows: groves (a centre on the bed, globe frame; how far its plants spread;
- *  how many fronds each of its plants sends up). Kelp settles in clumps, not rows: a big grove
- *  off to one side, a smaller one across from it, a few plants at the back, and a couple of
- *  loners. The plants' exact places, and their fronds' lengths, are scattered from these. */
-const GROVES: { x: number; z: number; spread: number; plants: number[] }[] = [
-  { x: -0.36, z: -0.12, spread: 0.17, plants: [3, 2, 2, 1] },
-  { x: 0.3, z: 0.16, spread: 0.12, plants: [3, 1, 2] },
-  { x: 0.1, z: -0.5, spread: 0.1, plants: [2, 2] },
-  { x: 0.6, z: -0.22, spread: 0, plants: [1] },
-  { x: -0.16, z: 0.43, spread: 0, plants: [1] },
-];
-
-interface Plant {
-  x: number;
-  z: number;
-  fronds: number[];
-}
-
-/** The plants, scattered over their groves (never too close to each other or the glass), with
- *  their fronds' lengths: most long enough to reach the surface, a few younger and shorter. */
-function plantsOf(rand: () => number, bed: number): Plant[] {
-  const plants: Plant[] = [];
-  for (const g of GROVES) {
-    for (const count of g.plants) {
-      let x = g.x;
-      let z = g.z;
-      for (let attempt = 0; attempt < 24; attempt++) {
-        const a = rand() * Math.PI * 2;
-        const r = g.spread * Math.sqrt(rand());
-        x = g.x + Math.cos(a) * r;
-        z = g.z + Math.sin(a) * r;
-        const clear = plants.every((p) => Math.hypot(p.x - x, p.z - z) > 0.075) && Math.hypot(x, z) < bed - 0.14;
-        if (clear) break;
-      }
-      const fronds = Array.from({ length: count }, () => (rand() < 0.22 ? 0.58 + 0.3 * rand() : 0.98 + 0.36 * rand()));
-      plants.push({ x, z, fronds });
-    }
-  }
-  return plants;
-}
 
 export interface KelpForestData {
   nodeCount: number;
@@ -115,23 +76,6 @@ export interface KelpForestData {
 }
 
 type V3 = Vec3;
-
-/** A blade's half width at u (0 where it leaves the stalk .. 1 at its tip), as a fraction of its
- *  largest: from its stalk width it widens quickly to its broadest (at `widest`), then tapers to
- *  a point. (The same as kelp_bladeShape in kelpShared.ts.) */
-export function bladeShape(u: number, widest: number, stalk: number): number {
-  if (u < widest) return stalk + (1 - stalk) * Math.sin((Math.min(Math.max(u, 0), 1) / widest) * Math.PI * 0.5);
-  return Math.max(Math.cos((Math.min((u - widest) / (1 - widest), 1) * Math.PI) / 2), 0) ** 0.8;
-}
-
-/** The rest half width of a blade's cloth at row r, as a fraction of its largest: enough to hold
- *  the outline between this row and its neighbours (the renderer cuts the outline out). (The same
- *  as kelp_rowWidth in kelpShared.ts.) */
-export function bladeRowWidth(r: number, widest: number, stalk: number): number {
-  const u = r / (BLADE_ROWS - 1);
-  const h = 0.5 / (BLADE_ROWS - 1);
-  return 1.04 * Math.max(bladeShape(u, widest, stalk), bladeShape(Math.max(u - h, 0), widest, stalk), bladeShape(Math.min(u + h, 1), widest, stalk), 0.12);
-}
 
 interface Frond {
   nodes: V3[];
