@@ -1,225 +1,47 @@
 // GPU FLIP water solver for a glass sphere with a flowing sand bed.
-// See docs/architecture.md for the method; kernels live in ./shaders.
+// See docs/architecture.md for the method; kernels live in ./shaders and helpers in ./fluid.
 
 import type { GlobeConfig, LightConfig, SimConfig } from '../config';
-import commonWGSL from './shaders/common.wgsl?raw';
-import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
-import sandFluxWGSL from './shaders/sand_flux.wgsl?raw';
-import sandApplyWGSL from './shaders/sand_apply.wgsl?raw';
-import sandExtendWGSL from './shaders/sand_extend.wgsl?raw';
-import sandSurfaceWGSL from './shaders/sand_surface.wgsl?raw';
-import shiftWGSL from './shaders/shift.wgsl?raw';
-import probeWGSL from './shaders/probe.wgsl?raw';
-import centroidWGSL from './shaders/centroid.wgsl?raw';
-import lightResolveWGSL from './shaders/light_resolve.wgsl?raw';
-import motesWGSL from './shaders/motes.wgsl?raw';
-import motesGridWGSL from './shaders/motes_grid.wgsl?raw';
-import { KOI_FIELD, koiWGSL } from '../fish/koiWGSL';
-import koiBakeWGSL from './shaders/koi_bake.wgsl?raw';
-import clownBakeWGSL from './shaders/clown_bake.wgsl?raw';
-import { CLOWN_FIELD, CLOWN_FISH, clownWGSL } from '../fish/clownWGSL';
+import { KOI_FIELD } from '../fish/koiWGSL';
+import { CLOWN_FIELD, CLOWN_FISH } from '../fish/clownWGSL';
 import type { KoiSense } from '../fish/Koi';
-import sandRotateWGSL from './shaders/sand_rotate.wgsl?raw';
-import sandScaleWGSL from './shaders/sand_scale.wgsl?raw';
-import rockBedWGSL from './shaders/rock_bed.wgsl?raw';
-import solidFacesWGSL from './shaders/init.wgsl?raw';
-import initCellsWGSL from './shaders/init_cells.wgsl?raw';
-import seedWGSL from './shaders/seed.wgsl?raw';
-import p2gWGSL from './shaders/p2g.wgsl?raw';
-import gridUpdateWGSL from './shaders/grid_update.wgsl?raw';
-import cellClassifyWGSL from './shaders/cell_classify.wgsl?raw';
-import cellPrepWGSL from './shaders/cell_prep.wgsl?raw';
-import pressureWGSL from './shaders/pressure.wgsl?raw';
-import projectWGSL from './shaders/project.wgsl?raw';
-import extrapolateWGSL from './shaders/extrapolate.wgsl?raw';
-import constrainWGSL from './shaders/constrain.wgsl?raw';
-import g2pWGSL from './shaders/g2p.wgsl?raw';
-import splatWGSL from './shaders/splat.wgsl?raw';
-import sortWGSL from './shaders/sort.wgsl?raw';
-import causticsWGSL from './shaders/caustics.wgsl?raw';
-import causticResolveWGSL from './shaders/caustic_resolve.wgsl?raw';
-import kelpSimWGSL from './shaders/kelp_sim.wgsl?raw';
-import kelpBuildWGSL from './shaders/kelp_build.wgsl?raw';
 import type { KelpForest } from '../kelp/KelpForest';
-import { KELP_GRID, KELP_SHADE_GRID, kelpSharedWGSL } from '../kelp/kelpShared';
-import { rockHeight, rockWGSL, sandRestHeight } from '../reef/rock';
-import reefSimWGSL from './shaders/reef_sim.wgsl?raw';
-import reefBuildWGSL from './shaders/reef_build.wgsl?raw';
+import { KELP_GRID, KELP_SHADE_GRID } from '../kelp/kelpShared';
 import type { Reef } from '../reef/Reef';
 import { BODY_VERTS } from '../reef/anemone';
-import { FISH_POINTS, MAX_FISH, REEF_GRID, reefSharedWGSL } from '../reef/reefShared';
-import rtRegionsWGSL from './shaders/rt_regions.wgsl?raw';
-import { Foam, FOAM_CTRL_QUEUE, FOAM_QUEUE } from './Foam';
+import { FISH_POINTS, MAX_FISH, REEF_GRID } from '../reef/reefShared';
+import { Foam, FOAM_CTRL_QUEUE } from './Foam';
 import { Splash } from './Splash';
-import { meniscusConstsWGSL } from '../render/meniscus';
 import { hasRayTracing } from '../rt/rt';
 import { RtScene } from '../rt/RtScene';
+import { BLUR_RUN } from './fluid/blur';
+import { createSimKernels, particleBuffers, type Kernel } from './fluid/kernels';
+import {
+  PARAMS_SIZE,
+  PARTICLE_FLOATS,
+  PROBES,
+  SORT_BLOCK,
+  SURFACE_ISO,
+  writeSimParams,
+  type Rotation,
+  type Vec3,
+} from './fluid/params';
+import { GpuProfiler } from './fluid/profiler';
+import { computeSeedPlan, fillHeight, seedSubdivisions, type SeedDomain, type SeedPlan } from './fluid/seed';
 
-export type Vec3 = readonly [number, number, number];
+export { fillHeight, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 };
+
 type Dispatch = [number, number, number];
-type Resource = GPUBuffer | GPUTextureView | GPUSampler;
-/** 3x3 rotation, column-major (three.js Matrix3.elements): the globe's frame in the sim frame. */
-export type Rotation = ArrayLike<number>;
 const IDENTITY: Rotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
-interface Kernel {
-  pipeline: GPUComputePipeline;
-  bindGroups: GPUBindGroup[];
-}
-
-const PARAMS_SIZE = 416;
-/** Points the water is sampled at for the creatures every frame (see probe.wgsl): the koi's
- *  first (KOI_PROBES), then the clownfish's and the anemone's (setProbes). */
-export const PROBES = 64;
 /** Readback: stats (16 B), probe samples, water centroid (16 B), the ray tracing regions' counts
  *  (16 B). */
 const READBACK_RT = 16 + PROBES * 32 + 16;
 const READBACK_SIZE = READBACK_RT + 16;
-/** Density level of the water surface, shared by the solver and the renderer. */
-export const SURFACE_ISO = 0.5;
-/** The fastest the water may go, world units/s: about twice the fastest jets a hard shake
- *  throws, so it holds back only a numerical blow-up. (Not a reach per substep: that slowed the
- *  water down whenever the substeps ran short.) */
-const MAX_SPEED = 80;
-/** Dev profiling: the most passes timed in a frame. */
-const PROFILE_PASSES = 256;
-/** The particles are sorted into blocks of this many cells a side (sort.wgsl; p2g.wgsl's
- *  workgroup arrays are sized for it). */
-const SORT_BLOCK = 4;
 /** The pressure solve's tiles' y and z (common.wgsl: PRESSURE_TILE_Y, PRESSURE_TILE_Z). */
 const PRESSURE_TILE = [8, 4];
-/** Floats a particle's position takes, and its velocity: three each, packed (a fourth would
- *  carry nothing, and every pass over the particles, bound by the memory's bandwidth, would read
- *  and write a third more). */
-export const PARTICLE_FLOATS = 3;
 /** The particles are sorted again once the fastest may have gone this many cells. */
 const SORT_DRIFT = 1;
-
-/** How a globe's water is seeded (FluidSim.seedPlan): per column of the particle lattice (x
- *  fastest, then z), its first particle's place in the list, and its lowest point (low 16 bits)
- *  and how many (high 16); how many particles in all; the sand's thickness at rest, per column
- *  of the bed; and the motes. */
-interface SeedPlan {
-  columns: Uint32Array;
-  count: number;
-  sand: Float32Array;
-  motes: Float32Array;
-}
-
-/** One of the two sets of particle buffers (the sort copies the particles from one to the
- *  other). */
-interface Particles {
-  pos: GPUBuffer;
-  vel: GPUBuffer;
-  affine: GPUBuffer;
-}
-
-/** The density grid blurred by a separable 7-tap binomial ([1 6 15 20 15 6 1] / 64), from the
- *  splat's sums, into `field` (the solver's free surface), and on a frame's last substep into the
- *  3D texture too (the renderer's, and the frame's other readers'). In one pass: a workgroup walks
- *  a 16 x 16 column BLUR_RUN voxels along z, blurring each z slice of it along x and y (a tile of
- *  the slice in workgroup memory), and along z the last seven of those, each thread keeping its
- *  own. (In two passes, along x and y into a grid and then along z out of it, it took twice as
- *  long: the grid between went out to memory and came back.) */
-const BLUR_TAPS = `(a(-3) + a(3)) * 0.015625 + (a(-2) + a(2)) * 0.09375 + (a(-1) + a(1)) * 0.234375 + a(0) * 0.3125`;
-/** Voxels along z a workgroup of the blur walks. */
-const BLUR_RUN = 64;
-
-/** format: the density texture's, where the blur writes it too. */
-function blurWGSL(format: GPUTextureFormat | null): string {
-  const along = (f: string) => BLUR_TAPS.replace(/a\((-?\d)\)/g, (_, d: string) => f.replace('D', d));
-  return /* wgsl */ `
-@group(0) @binding(1) var<storage, read> src: array<u32>;
-@group(0) @binding(2) var<storage, read_write> field: array<f32>;
-${format !== null ? `@group(0) @binding(3) var dst: texture_storage_3d<${format}, write>;` : ''}
-
-const BLUR_RUN: i32 = ${BLUR_RUN};
-
-// A 16 x 16 tile of a z slice with 3 voxels round it, then that blurred along x (all its rows).
-var<workgroup> tileIn: array<f32, 484>;
-var<workgroup> tileX: array<f32, 352>;
-
-@compute @workgroup_size(16, 16, 1)
-fn blur(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u,
-        @builtin(local_invocation_index) li: u32) {
-  let m = i32(P.renderN);
-  let x0 = i32(wid.x) * 16 - 3;
-  let y0 = i32(wid.y) * 16 - 3;
-  let z0 = i32(wid.z) * BLUR_RUN;
-  // (A column wholly far outside the glass: its density is nought, as it was left.)
-  let lo = P.origin + vec3f(f32(x0 + 3), f32(y0 + 3), f32(z0 - 3)) * P.renderVoxel;
-  if (farOutside(clamp(vec3f(0.0), lo, lo + vec3f(16.0, 16.0, f32(BLUR_RUN + 6)) * P.renderVoxel))) { return; }
-  let p = vec2i(x0 + 3 + i32(lid.x), y0 + 3 + i32(lid.y));
-  let r = (i32(lid.y) + 3) * 16 + i32(lid.x);
-  // This thread's voxel in the last seven slices, blurred along x and y (the oldest first).
-  var a0 = 0.0;
-  var a1 = 0.0;
-  var a2 = 0.0;
-  var a3 = 0.0;
-  var a4 = 0.0;
-  var a5 = 0.0;
-  var a6 = 0.0;
-  for (var z = z0 - 3; z < z0 + BLUR_RUN + 3; z++) {
-    // (Nought outside the grid, and where the slice's tile is wholly far outside the glass.)
-    var xy = 0.0;
-    let tile = P.origin + vec3f(f32(x0 + 3), f32(y0 + 3), f32(z)) * P.renderVoxel;
-    if (z >= 0 && z < m && !farOutside(clamp(vec3f(0.0), tile, tile + vec3f(16.0, 16.0, 1.0) * P.renderVoxel))) {
-      for (var k = li; k < 484u; k += 256u) {
-        let q = vec3i(x0 + i32(k % 22u), y0 + i32(k / 22u), z);
-        var v = 0.0;
-        if (all(q >= vec3i(0)) && all(q < vec3i(m))) { v = f32(src[u32(q.x + m * (q.y + m * q.z))]) * (P.renderNorm / 65536.0); }
-        tileIn[k] = v;
-      }
-      workgroupBarrier();
-      for (var k = li; k < 352u; k += 256u) {
-        let row = i32(k / 16u) * 22 + i32(k % 16u) + 3;
-        tileX[k] = ${along('tileIn[row + D]')};
-      }
-      workgroupBarrier();
-      xy = ${along('tileX[r + D * 16]')};
-    }
-    a0 = a1;
-    a1 = a2;
-    a2 = a3;
-    a3 = a4;
-    a4 = a5;
-    a5 = a6;
-    a6 = xy;
-    // Seven slices in: the voxel three slices back, blurred along z.
-    let zo = z - 3;
-    if (zo >= z0 && zo < m && all(p < vec2i(m)) && !farOutside(P.origin + (vec3f(f32(p.x), f32(p.y), f32(zo)) + vec3f(0.5)) * P.renderVoxel)) {
-      let v = ${BLUR_TAPS.replace(/a\((-?\d)\)/g, (_, d: string) => `a${Number(d) + 3}`)};
-      field[u32(p.x + m * (p.y + m * zo))] = v;
-      ${format !== null ? 'textureStore(dst, vec3u(u32(p.x), u32(p.y), u32(zo)), vec4f(v, 0.0, 0.0, 1.0));' : ''}
-    }
-  }
-}
-`;
-}
-
-/** Height (from the bottom) of the water line that fills `fraction` of a sphere. */
-export function fillHeight(radius: number, fraction: number): number {
-  const target = fraction * (4 / 3) * Math.PI * radius ** 3;
-  let lo = 0;
-  let hi = 2 * radius;
-  for (let i = 0; i < 60; i++) {
-    const h = 0.5 * (lo + hi);
-    const v = (Math.PI * h * h * (3 * radius - h)) / 3;
-    if (v < target) lo = h;
-    else hi = h;
-  }
-  return 0.5 * (lo + hi);
-}
-
-function mulberry32(seed: number) {
-  return () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 export class FluidSim {
   readonly device: GPUDevice;
@@ -316,6 +138,9 @@ export class FluidSim {
   readonly splash: Splash;
   /** Whether the splash runs, and the water sheds it (dev: ?splash=0, none). */
   splashing = new URLSearchParams(location.search).get('splash') !== '0';
+  /** Dev: GPU time per pass (ms, smoothed), when profiling is on. */
+  readonly gpuTimes: Record<string, number>;
+  private readonly profiler: GpuProfiler;
   /** Particles the buffers have room for (the most water any globe holds). */
   private capacity = 0;
   /** Which set of particle buffers holds the particles now (the sort moves them to the other). */
@@ -325,8 +150,8 @@ export class FluidSim {
   private sorted = false;
   /** How far the fastest particle may have gone since the particles were last sorted. */
   private drift = 0;
-  /** Each globe's water as it is seeded (seedPlan), by its fill and bed: worked out once, so a
-   *  globe coming in (startOver) costs the CPU next to nothing. */
+  /** Each globe's water as it is seeded (computeSeedPlan), by its fill and bed: worked out once,
+   *  so a globe coming in (startOver) costs the CPU next to nothing. */
   private readonly plans = new Map<string, SeedPlan>();
 
   private readonly paramsBuffer: GPUBuffer;
@@ -335,6 +160,7 @@ export class FluidSim {
   private readonly pu = new Uint32Array(this.paramsData);
   private buffers: Record<string, GPUBuffer> = {};
   private kernels: Record<string, Kernel> = {};
+  private emptyShadeTex: GPUTexture | null = null;
   private staging: { buffer: GPUBuffer; busy: boolean; time: number }[] = [];
   private pendingReadback: { buffer: GPUBuffer; busy: boolean; time: number } | null = null;
   private prevDt = 0;
@@ -354,6 +180,8 @@ export class FluidSim {
     this.radius = radius;
     this.outerRadius = outerRadius;
     this.light = light;
+    this.profiler = new GpuProfiler(device);
+    this.gpuTimes = this.profiler.gpuTimes;
     this.n = cfg.gridRes;
     this.s = this.n + 1;
     this.faceCount = this.s ** 3;
@@ -472,7 +300,30 @@ export class FluidSim {
     }
 
     this.device.pushErrorScope('validation');
-    await this.createKernels();
+    this.kernels = await createSimKernels({
+      device: this.device,
+      cfg: this.cfg,
+      light: this.light,
+      glass: this.glass,
+      paramsBuffer: this.paramsBuffer,
+      buffers: this.buffers,
+      densityTexture: this.densityTexture,
+      densitySampler: this.densitySampler,
+      sandTexture: this.sandTexture,
+      sandSampler: this.sandSampler,
+      lightTexture: this.lightTexture,
+      causticTexture: this.causticTexture,
+      moteTexture: this.moteTexture,
+      koiPose: this.koiPose!,
+      koiField: this.koiField,
+      clownPose: this.clownPose,
+      clownField: this.clownField,
+      whitewater: this.whitewater,
+      kelp: this.kelp,
+      reef: this.reef,
+      rt: this.rt,
+      kelpShadeView: () => this.kelpShadeView(),
+    });
     await this.whitewater.init(this.paramsBuffer, this.buffers.velTmp, this.buffers.velOld, this.buffers.field, this.sandTexture.createView(), this.sandSampler);
     if (this.glass) this.splash.capillaryLength = this.glass.capillaryLength;
     await this.splash.init(this.paramsBuffer, this.buffers.velTmp, this.buffers.velOld, this.buffers.field, this.sandTexture.createView(), this.sandSampler, this.whitewater.queue, this.whitewater.ctrl);
@@ -640,7 +491,7 @@ export class FluidSim {
         enc.clearBuffer(b.sandSum);
         // (The rock, where the globe's turn has carried it; the sand on it goes round with it.)
         enc.copyBufferToBuffer(b.rockTop, 0, b.rockPrev, 0, b.rockTop.size);
-        const geo = this.beginPass(enc, 'sand + container');
+        const geo = this.profiler.beginPass(enc, 'sand + container');
         this.run(geo, 'rockBed', this.sandGroups());
         if (turned) {
           this.run(geo, 'sandRotate', this.sandGroups());
@@ -659,12 +510,12 @@ export class FluidSim {
 
       // (cellPrep flags the pressure solve's tiles that hold water.)
       enc.clearBuffer(b.pressureTiles);
-      let pass = this.beginPass(enc, 'flip substep');
+      let pass = this.profiler.beginPass(enc, 'flip substep');
       // (Dev, fine profiling: each stage in a timed pass of its own.)
       const stage = (label: string): void => {
-        if (!this.prof?.fine) return;
+        if (!this.profiler.fine) return;
         pass.end();
-        pass = this.beginPass(enc, label);
+        pass = this.profiler.beginPass(enc, label);
       };
       stage('p2g');
       if (this.sorted) {
@@ -734,7 +585,7 @@ export class FluidSim {
         // Once per frame: even out the particles a little (see shift.wgsl), and sample the
         // water for the koi.
         enc.clearBuffer(b.centroidAcc);
-        const sp = this.beginPass(enc, 'shift + probes');
+        const sp = this.profiler.beginPass(enc, 'shift + probes');
         // (Every other frame, at twice the strength: it is a slow regulariser.)
         if (cfg.particleShift > 0 && this.frameIndex % 2 === 0) this.run(sp, 'shift', this.particleGroups(), this.cur);
         this.run(sp, 'probe', [1, 1, 1]);
@@ -742,7 +593,7 @@ export class FluidSim {
         sp.end();
         // The motes drift with the water; bin them for the renderer.
         enc.clearBuffer(b.moteCount);
-        const mp = this.beginPass(enc, 'motes');
+        const mp = this.profiler.beginPass(enc, 'motes');
         const mg = Math.ceil(this.moteCount / 64);
         this.run(mp, 'motesUpdate', [mg, 1, 1]);
         this.run(mp, 'motesGrid', [mg, 1, 1]);
@@ -750,10 +601,10 @@ export class FluidSim {
         this.run(mp, 'motesCount', [cg4, cg4, cg4]);
         mp.end();
         // The sea foam globe's bubbles and foam (before the photons, which its foam shades).
-        if (this.foaming) this.whitewater.encode(enc, frameDt, this.time, (e, label) => this.beginPass(e, label));
+        if (this.foaming) this.whitewater.encode(enc, frameDt, this.time, (e, label) => this.profiler.beginPass(e, label));
         // Every globe's splash (it takes its share of the queue after the foam), and the queue
         // emptied for the next frame.
-        if (this.splashing) this.splash.encode(enc, frameDt, this.time, (e, label) => this.beginPass(e, label));
+        if (this.splashing) this.splash.encode(enc, frameDt, this.time, (e, label) => this.profiler.beginPass(e, label));
         enc.clearBuffer(this.whitewater.ctrl, FOAM_CTRL_QUEUE * 4, 4);
         if (kelp) this.encodeKelpBuild(enc);
         if (reef) this.encodeReefBuild(enc);
@@ -765,92 +616,19 @@ export class FluidSim {
         }
         if (!this.devSkip.includes('caustics')) this.encodeCaustics(enc);
         this.encodeReadback(enc);
-        this.encodeProfile(enc);
+        this.profiler.encode(enc);
       }
       this.device.queue.submit([enc.finish()]);
     }
 
     this.startReadback();
-    this.startProfile();
+    this.profiler.startReadback();
   }
-
-  // ------------------------------------------------------------------ dev GPU profiling
-
-  /** Dev: GPU time per pass (ms, smoothed), when profiling is on. */
-  readonly gpuTimes: Record<string, number> = {};
-  private prof: {
-    set: GPUQuerySet;
-    resolve: GPUBuffer;
-    staging: GPUBuffer;
-    busy: boolean;
-    labels: string[];
-    pending: string[] | null;
-    /** Each stage of a substep timed on its own ('fine'). */
-    fine: boolean;
-  } | null = null;
 
   /** Dev: time every compute pass on the GPU (timestamp queries); 'fine', each stage of the
    *  solver's substeps too. */
   setProfiling(on: boolean | 'fine'): void {
-    if (!on) {
-      if (this.prof) {
-        this.prof.set.destroy();
-        this.prof.resolve.destroy();
-        this.prof.staging.destroy();
-        this.prof = null;
-      }
-      return;
-    }
-    if (this.prof) { this.prof.fine = on === 'fine'; return; }
-    if (!this.device.features.has('timestamp-query')) return;
-    this.prof = {
-      set: this.device.createQuerySet({ type: 'timestamp', count: 2 * PROFILE_PASSES }),
-      resolve: this.device.createBuffer({ size: 2 * PROFILE_PASSES * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
-      staging: this.device.createBuffer({ size: 2 * PROFILE_PASSES * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
-      busy: false,
-      labels: [],
-      pending: null,
-      fine: on === 'fine',
-    };
-  }
-
-  private beginPass(enc: GPUCommandEncoder, label: string): GPUComputePassEncoder {
-    const p = this.prof;
-    if (!p || p.busy || p.labels.length >= PROFILE_PASSES) return enc.beginComputePass({ label });
-    const k = p.labels.length;
-    p.labels.push(label);
-    return enc.beginComputePass({
-      label,
-      timestampWrites: { querySet: p.set, beginningOfPassWriteIndex: 2 * k, endOfPassWriteIndex: 2 * k + 1 },
-    });
-  }
-
-  private encodeProfile(enc: GPUCommandEncoder): void {
-    const p = this.prof;
-    if (!p || p.busy || p.labels.length === 0) return;
-    const n = 2 * p.labels.length;
-    enc.resolveQuerySet(p.set, 0, n, p.resolve, 0);
-    enc.copyBufferToBuffer(p.resolve, 0, p.staging, 0, n * 8);
-    p.pending = p.labels;
-    p.labels = [];
-    p.busy = true;
-  }
-
-  private startProfile(): void {
-    const p = this.prof;
-    if (!p) return;
-    p.labels = [];
-    const labels = p.pending;
-    if (!labels) return;
-    p.pending = null;
-    p.staging.mapAsync(GPUMapMode.READ).then(() => {
-      const t = new BigInt64Array(p.staging.getMappedRange(0, labels.length * 16));
-      const sums: Record<string, number> = {};
-      labels.forEach((l, k) => { sums[l] = (sums[l] ?? 0) + Number(t[2 * k + 1] - t[2 * k]) / 1e6; });
-      for (const [l, ms] of Object.entries(sums)) this.gpuTimes[l] = this.gpuTimes[l] === undefined ? ms : this.gpuTimes[l] * 0.9 + ms * 0.1;
-      p.staging.unmap();
-      p.busy = false;
-    }).catch(() => { p.busy = false; });
+    this.profiler.setProfiling(on);
   }
 
   /** Dev diagnostics: reads solver state back and summarises density and divergence. */
@@ -873,7 +651,7 @@ export class FluidSim {
     const types = new Uint32Array(await read(b.cellType, C * 4));
     const vel = new Float32Array(await read(b.velNew, 3 * F * 4));
     const fw = new Float32Array(await read(b.faceW, 3 * F * 4));
-    const pos = new Float32Array(await read(this.particles(this.cur).pos, this.particleCount * PARTICLE_FLOATS * 4));
+    const pos = new Float32Array(await read(particleBuffers(b, this.cur).pos, this.particleCount * PARTICLE_FLOATS * 4));
     const fi = (i: number, j: number, k: number) => i + s * (j + s * k);
     let fluid = 0, interior = 0, interiorParticles = 0, cut = 0, cutParticles = 0, maxCount = 0;
     let divSq = 0, divMax = 0;
@@ -917,50 +695,23 @@ export class FluidSim {
 
   // ---------------------------------------------------------------- setup
 
-  /** The particle lattice's points a cell, each way. */
-  private get seedSub(): number {
-    return Math.max(1, Math.round(Math.cbrt(this.cfg.particlesPerCell)));
+  private seedDomain(): SeedDomain {
+    return {
+      cfg: this.cfg,
+      n: this.n,
+      h: this.h,
+      radius: this.radius,
+      halfSize: this.halfSize,
+      sandN: this.sandN,
+      moteCount: this.moteCount,
+    };
   }
 
-  /** How the water is seeded for this fill and bed (with the reef's rock or not), worked out once
-   *  (SeedPlan): every point of the particle lattice inside the glass (0.3 cells in), over the bed
-   *  (0.3 cells up) and under the water line, as the runs of them up each column (the points
-   *  between two heights: no need to test each one). seed.wgsl puts them in place. */
   private seedPlan(fill: number, rock: boolean): SeedPlan {
     const key = `${fill}|${rock}`;
     const known = this.plans.get(key);
     if (known) return known;
-    const { n, h, radius } = this;
-    const L = n * this.seedSub;
-    const step = h / this.seedSub;
-    const o = -this.halfSize;
-    const waterLine = -radius + fillHeight(radius, fill);
-    const rMax = radius - 0.3 * h;
-    // (A lattice point's height.)
-    const at = (y: number): number => o + (y + 0.5) * step;
-    const columns = new Uint32Array(2 * L * L);
-    let count = 0;
-    for (let Z = 0; Z < L; Z++) {
-      const z = at(Z);
-      for (let X = 0; X < L; X++) {
-        const x = at(X);
-        const c = 2 * (X + L * Z);
-        columns[c] = count;
-        const r2 = rMax * rMax - x * x - z * z;
-        if (r2 <= 0) continue;
-        // (Its points strictly between the bed and the water line, and inside the glass.)
-        const lo = Math.max(this.bedAt(x, z, rock) + 0.3 * h, -Math.sqrt(r2));
-        const hi = Math.min(waterLine, Math.sqrt(r2));
-        let y0 = Math.max(0, Math.floor((lo - o) / step - 0.5));
-        while (y0 < L && at(y0) <= lo) y0++;
-        let y1 = Math.min(L - 1, Math.ceil((hi - o) / step - 0.5));
-        while (y1 >= y0 && at(y1) >= hi) y1--;
-        if (y1 < y0) continue;
-        columns[c + 1] = y0 | ((y1 - y0 + 1) << 16);
-        count += y1 - y0 + 1;
-      }
-    }
-    const plan = { columns, count, sand: this.seedSand(rock), motes: this.seedMotes(waterLine, rock) };
+    const plan = computeSeedPlan(this.seedDomain(), fill, rock);
     this.plans.set(key, plan);
     return plan;
   }
@@ -971,52 +722,6 @@ export class FluidSim {
     const pass = enc.beginComputePass({ label: 'seed water' });
     this.run(pass, 'seedWater', [Math.ceil(plan.columns.length / 2 / 64), 1, 1]);
     pass.end();
-  }
-
-  /** Motes scattered through the initial water, up to just under its line (w: size, mostly
-   *  small, a few larger flakes). */
-  private seedMotes(level: number, rock: boolean): Float32Array {
-    const out = new Float32Array(this.moteCount * 4);
-    const rand = mulberry32(0x51ed27);
-    const lo = this.cfg.sandLevel + 0.02;
-    const hi = level - 0.02;
-    const r = this.radius - 0.02;
-    for (let i = 0; i < this.moteCount; ) {
-      const x = (rand() * 2 - 1) * r;
-      const y = lo + (hi - lo) * rand();
-      const z = (rand() * 2 - 1) * r;
-      if (x * x + y * y + z * z > r * r || y < this.bedAt(x, z, rock) + 0.02) continue;
-      out.set([x, y, z, 0.35 + 1.4 * rand() ** 3], 4 * i);
-      i++;
-    }
-    return out;
-  }
-
-  /** The bed at rest under the floor point (x, z): the sand's level (cfg.sandLevel), or in the
-   *  reef the sand's resting shape or the rock, whichever is higher. */
-  private bedAt(x: number, z: number, rock = this.rock): number {
-    return rock ? Math.max(sandRestHeight(x, z), rockHeight(x, z)) : this.cfg.sandLevel;
-  }
-
-  /** The sand at rest: a level bed at cfg.sandLevel (in the reef, its resting shape): thickness
-   *  of each column above its floor (the glass, or the reef rock where that is higher: the rock
-   *  rises out of the sand). */
-  private seedSand(rock: boolean): Float32Array {
-    const N = this.sandN;
-    const R = this.radius;
-    const thickness = new Float32Array(N * N);
-    for (let j = 0; j < N; j++) {
-      for (let i = 0; i < N; i++) {
-        const x = (((i + 0.5) / N) * 2 - 1) * R;
-        const z = (((j + 0.5) / N) * 2 - 1) * R;
-        const r2 = x * x + z * z;
-        if (r2 >= R * R) continue;
-        const bottom = Math.max(-Math.sqrt(R * R - r2), rock ? rockHeight(x, z) : -10);
-        const top = rock ? sandRestHeight(x, z) : this.cfg.sandLevel;
-        thickness[i + N * j] = Math.min(Math.max(top - bottom, 0), this.cfg.sandMaxThickness);
-      }
-    }
-    return thickness;
   }
 
   private createBuffers(plan: SeedPlan): void {
@@ -1033,6 +738,7 @@ export class FluidSim {
     const affine = this.cfg.affineStrength > 0 ? P * 48 : 16;
     const blocks = Math.ceil(this.n / SORT_BLOCK) ** 3;
     const pressureTiles = this.redBlackGroups().reduce((a, b) => a * b, 1);
+    const sub = seedSubdivisions(this.cfg.particlesPerCell);
     this.buffers = {
       pos: make('particle pos', P * PARTICLE_FLOATS * 4),
       vel: make('particle vel', P * PARTICLE_FLOATS * 4),
@@ -1075,7 +781,7 @@ export class FluidSim {
       centroidAcc: make('water centroid', 16),
       lightAcc: make('light photons', this.lightN ** 3 * 4),
       motes: make('motes', this.moteCount * 16),
-      seedColumns: make('seed columns', (this.n * this.seedSub) ** 2 * 8),
+      seedColumns: make('seed columns', (this.n * sub) ** 2 * 8),
       moteCount: make('mote counts', this.moteN ** 3 * 4),
       lightPrev: make('light history', this.lightN ** 3 * 4),
     };
@@ -1093,161 +799,7 @@ export class FluidSim {
     }));
   }
 
-  /** The particle buffers of set k (0 or 1). */
-  private particles(k: number): Particles {
-    const b = this.buffers;
-    return k === 0 ? { pos: b.pos, vel: b.vel, affine: b.affine } : { pos: b.pos2, vel: b.vel2, affine: b.affine2 };
-  }
-
-  private async createKernels(): Promise<void> {
-    const b = this.buffers;
-    // A particle kernel's bindings for each set of particle buffers (run with this.cur); the
-    // other set too, for the sort.
-    const parts = (f: (q: Particles, other: Particles) => Resource[]): Resource[][] => [f(this.particles(0), this.particles(1)), f(this.particles(1), this.particles(0))];
-    const AFFINE = this.cfg.affineStrength > 0 ? 1 : 0;
-    const sort = parts((q, o) => [q.pos, q.vel, q.affine, o.pos, o.vel, o.affine, b.sortSlot, b.blockCount, b.blockStart]);
-    const ww = this.whitewater;
-    const densityView = this.densityTexture.createView();
-    const sandView = this.sandTexture.createView();
-    const sand = [sandView, this.sandSampler];
-    // (g2p binds the white water's queue in every globe: only its SHED variant writes it.)
-    const g2pSets = parts((q) => [q.pos, q.vel, q.affine, b.velTmp, b.velOld, b.stats, ...sand, ww.queue, ww.ctrl, b.field, b.sortSlot, b.blockCount]);
-    const defs: [string, string, string, Resource[][], Record<string, number>?][] = [
-      ['rockBed', `${rockWGSL()}\n${rockBedWGSL}`, 'rockBed', [[b.rockTop, b.sandRest]]],
-      ['sandRotate', sandRotateWGSL, 'sandRotate', [[b.sandT, b.sandT2, b.sandSum, b.rockTop, b.rockPrev]]],
-      ['sandScale', sandScaleWGSL, 'sandScale', [[b.sandT2, b.sandT, b.sandSum]]],
-      ['sandFlux', sandFluxWGSL, 'sandFlux', [[b.sandT, b.sandOut, b.rockTop, b.sandRest]]],
-      ['sandApply', sandApplyWGSL, 'sandApply', [[b.sandT, b.sandOut]]],
-      ['sandSurface', sandSurfaceWGSL, 'sandSurface', [[b.sandT, b.sandS, b.rockTop]]],
-      ['sandExtend', sandExtendWGSL, 'sandExtend', [[b.sandS, sandView, b.rockTop, b.sandT]]],
-      ['solidFaces', solidFacesWGSL, 'solidFaces', [[b.faceW, ...sand]]],
-      ['initCells', initCellsWGSL, 'initCells', [[b.faceW, b.cellFaceW, ...sand]]],
-      ['seedWater', seedWGSL, 'seedWater', [[b.pos, b.seedColumns]], { SUB: this.seedSub, JITTER: this.cfg.seedJitter }],
-      ['p2g', p2gWGSL, 'p2g', parts((q) => [q.pos, q.vel, q.affine, b.accum, b.cellCount]), { AFFINE }],
-      ['p2gBlock', p2gWGSL, 'p2gBlock', parts((q) => [q.pos, q.vel, q.affine, b.accum, b.cellCount, b.blockStart]), { AFFINE }],
-      ['gridUpdate', gridUpdateWGSL, 'gridUpdate', [[b.accum, b.velNew, b.velOld]]],
-      [
-        'cellClassify',
-        cellClassifyWGSL,
-        'cellClassify',
-        [[b.field, b.cellFaceW, b.cellType, b.cellRho, b.cellCount]],
-      ],
-      ['cellPrep', cellPrepWGSL, 'cellPrep', [[b.cellType, b.cellRho, b.cellFaceW, b.velNew, b.psi, b.rhs, b.pressureTiles]]],
-      ['pressureRed', pressureWGSL, 'pressure', [[b.cellFaceW, b.rhs, b.psi, b.pressureTiles]], { COLOR: 0 }],
-      ['pressureBlack', pressureWGSL, 'pressure', [[b.cellFaceW, b.rhs, b.psi, b.pressureTiles]], { COLOR: 1 }],
-      ['project', projectWGSL, 'project', [[b.faceW, b.cellType, b.psi, b.cellRho, b.velNew, b.valid]]],
-      [
-        'extrapolate',
-        extrapolateWGSL,
-        'extrapolate',
-        [[b.valid, b.velNew]],
-      ],
-      ['constrain', constrainWGSL, 'constrain', [[b.faceW, b.velNew, b.velTmp]]],
-      ['g2p', g2pWGSL, 'g2p', g2pSets, { AFFINE, SORT_BLOCK }],
-      ['g2pShed', g2pWGSL, 'g2p', g2pSets, { AFFINE, SHED: 1, FOAM_QUEUE, SORT_BLOCK }],
-      ['g2pKeys', g2pWGSL, 'g2p', g2pSets, { AFFINE, KEYS: 1, SORT_BLOCK }],
-      ['g2pShedKeys', g2pWGSL, 'g2p', g2pSets, { AFFINE, SHED: 1, FOAM_QUEUE, KEYS: 1, SORT_BLOCK }],
-      ['sortScanBlocks', sortWGSL, 'sortScanBlocks', sort, { SORT_BLOCK, AFFINE }],
-      ['sortScanGroups', sortWGSL, 'sortScanGroups', sort, { SORT_BLOCK, AFFINE }],
-      ['sortScanAdd', sortWGSL, 'sortScanAdd', sort, { SORT_BLOCK, AFFINE }],
-      ['sortScatter', sortWGSL, 'sortScatter', sort, { SORT_BLOCK, AFFINE }],
-      ['splat', splatWGSL, 'splat', parts((q) => [q.pos, b.dens, ...sand])],
-      ['splatBlock', splatWGSL, 'splatBlock', parts((q) => [q.pos, b.dens, ...sand, b.blockStart])],
-      ['shift', shiftWGSL, 'shift', parts((q) => [q.pos, densityView, this.densitySampler, ...sand])],
-      ['probe', probeWGSL, 'probe', [[b.probePos, b.probeOut, b.velTmp, b.field, ...sand]]],
-      ['centroid', centroidWGSL, 'centroid', parts((q) => [q.pos, b.centroidAcc])],
-      [
-        'caustics',
-        `${koiWGSL()}\n${causticsWGSL.replace(/const WATER_EXT: vec3f = [^;]*;/, `const WATER_EXT: vec3f = vec3f(${this.light.waterAbsorption.join(', ')});`)}`,
-        'caustics',
-        [[densityView, this.densitySampler, ...sand, b.causticAcc, b.lightAcc, this.koiPose!.createView(), this.koiField.createView(), this.kelpShadeView(), ww.map.createView(), this.sandSampler]],
-      ],
-      ['koiBake', `${koiWGSL()}\n${koiBakeWGSL}`, 'koiBake', [[this.koiPose!.createView(), this.koiField.createView()]]],
-      ...(this.clownPose
-        ? [['clownBake', `${koiWGSL()}\n${clownWGSL()}\n${clownBakeWGSL}`, 'clownBake', [[this.clownPose.createView(), this.clownField.createView()]]] as [string, string, string, Resource[][]]]
-        : []),
-      ['lightResolve', lightResolveWGSL, 'lightResolve', [[b.lightAcc, b.lightPrev, this.lightTexture.createView()]]],
-      ['motesUpdate', `${koiWGSL()}\n${motesWGSL}`, 'motesUpdate', [[b.motes, b.velTmp, b.field, ...sand, this.koiPose!.createView()]]],
-      ['motesGrid', motesGridWGSL, 'motesGrid', [[b.motes, b.moteCount, this.moteTexture.createView()]]],
-      ['motesCount', motesGridWGSL, 'motesCount', [[b.motes, b.moteCount, this.moteTexture.createView()]]],
-      [
-        'causticResolve',
-        causticResolveWGSL,
-        'causticResolve',
-        [[b.causticAcc, b.causticPrev, this.causticTexture.createView(), ...sand]],
-      ],
-      ...this.kelpKernels(),
-      ...this.reefKernels(),
-      ...this.rtKernels(sandView),
-      ['blur', blurWGSL(null), 'blur', [[b.dens, b.field]]],
-      ['blurTex', blurWGSL(this.densityTexture.format), 'blur', [[b.dens, b.field, densityView]]],
-    ];
-    await Promise.all(defs.map((def) => this.createKernel(...def)));
-  }
-
-  /** The kelp's kernels (none without a forest). */
-  private kelpKernels(): [string, string, string, Resource[][]][] {
-    const k = this.kelp;
-    if (!k) return [];
-    const b = this.buffers;
-    const kb = k.buffers;
-    const sim: Resource[] = [kb.pos, kb.vel, kb.side, kb.pred, kb.info, kb.link, kb.chain, kb.aux, kb.aux2, k.paramsBuffer, b.velTmp, b.field, this.sandTexture.createView(), this.sandSampler];
-    const build: Resource[] = [
-      kb.pos, kb.side, kb.info, kb.link, kb.aux, kb.aux2, kb.prim, kb.box, kb.cellCount, kb.cellFill, kb.cellRange, kb.refTotal, kb.shadeAcc, k.paramsBuffer,
-      k.primTexture.createView(), k.cellTexture.createView(), k.refTexture.createView(), k.shadeTexture.createView(),
-    ];
-    const simWGSL = `${kelpSharedWGSL()}\n${kelpSimWGSL}`;
-    const buildWGSL = `${kelpSharedWGSL()}\n${kelpBuildWGSL}`;
-    return [
-      ['kelpPredict', simWGSL, 'kelpPredict', [sim]],
-      ['kelpStipes', simWGSL, 'kelpStipes', [sim]],
-      ['kelpBlades', simWGSL, 'kelpBlades', [sim]],
-      ['kelpPrims', buildWGSL, 'kelpPrims', [build]],
-      ['kelpAlloc', buildWGSL, 'kelpAlloc', [build]],
-      ['kelpFill', buildWGSL, 'kelpFill', [build]],
-      ['kelpShade', buildWGSL, 'kelpShade', [build]],
-    ];
-  }
-
-  /** The reef's kernels (none without an anemone). */
-  private reefKernels(): [string, string, string, Resource[][]][] {
-    const r = this.reef;
-    if (!r) return [];
-    const b = this.buffers;
-    const rb = r.buffers;
-    const sim: Resource[] = [rb.pos, rb.vel, rb.pred, rb.info, rb.rest, rb.tent, r.paramsBuffer, b.velTmp, b.field, rb.fish, this.sandTexture.createView(), this.sandSampler, rb.flow];
-    const build: Resource[] = [
-      rb.pos, rb.info, rb.look, rb.prim, rb.vert, rb.box, rb.cellCount, rb.cellFill, rb.cellRange, rb.refTotal, rb.shadeAcc, r.paramsBuffer, rb.fish,
-      r.primTexture.createView(), r.cellTexture.createView(), r.refTexture.createView(), r.shadeTexture.createView(), rb.coral, rb.coralInfo,
-    ];
-    const simWGSL = `${reefSharedWGSL()}\n${reefSimWGSL}`;
-    const buildWGSL = `${reefSharedWGSL()}\n${reefBuildWGSL}`;
-    return [
-      ['reefPredict', simWGSL, 'reefPredict', [sim]],
-      ['reefTentacles', simWGSL, 'reefTentacles', [sim]],
-      ['reefVerts', buildWGSL, 'reefVerts', [build]],
-      ['reefPrims', buildWGSL, 'reefPrims', [build]],
-      ['reefAlloc', buildWGSL, 'reefAlloc', [build]],
-      ['reefFill', buildWGSL, 'reefFill', [build]],
-      ['reefShade', buildWGSL, 'reefShade', [build]],
-    ];
-  }
-
-  /** What the ray tracing hardware is given (none without it): the regions of the cavity where
-   *  the renderer's water march may find anything, and boxes round the kelp's and the anemone's
-   *  primitives. */
-  private rtKernels(sandView: GPUTextureView): [string, string, string, Resource[][], Record<string, number>?][] {
-    const rt = this.rt;
-    if (!rt) return [];
-    const code = `${meniscusConstsWGSL(this.glass!)}\n${rtRegionsWGSL}`;
-    const set = [[rt.params, sandView, this.buffers.field, rt.columns, rt.flags, rt.regions.verts, rt.regions.counts]];
-    const constants = { BRICK: rt.brick, CAPACITY: rt.regions.capacity };
-    const defs: [string, string, string, Resource[][], Record<string, number>?][] = ['rtColumns', 'rtFlags', 'rtFaces', 'rtFacesTail', 'rtFacesEnd'].map((entry) => [entry, code, entry, set, constants]);
-    return defs;
-  }
-
   /** What the photon tracer reads for the kelp's shadow (a 1-voxel stand-in without a forest). */
-  private emptyShadeTex: GPUTexture | null = null;
   private kelpShadeView(): GPUTextureView {
     if (this.kelp) return this.kelp.shadeTexture.createView();
     this.emptyShadeTex ??= this.device.createTexture({
@@ -1258,43 +810,6 @@ export class FluidSim {
       usage: GPUTextureUsage.TEXTURE_BINDING,
     });
     return this.emptyShadeTex.createView();
-  }
-
-  private async createKernel(
-    name: string,
-    body: string,
-    entryPoint: string,
-    bindingSets: Resource[][],
-    constants?: Record<string, number>,
-  ): Promise<void> {
-    const prelude = body.includes('sandTex:') ? `${commonWGSL}\n${sandSampleWGSL}` : commonWGSL;
-    const module = this.device.createShaderModule({ label: name, code: `${prelude}\n${body}` });
-    const info = await module.getCompilationInfo();
-    const errors = info.messages.filter((m) => m.type === 'error');
-    if (errors.length > 0) {
-      const detail = errors.map((m) => `  line ${m.lineNum}:${m.linePos} ${m.message}`).join('\n');
-      throw new Error(`WGSL error in kernel "${name}":\n${detail}`);
-    }
-    const pipeline = await this.device.createComputePipelineAsync({
-      label: name,
-      layout: 'auto',
-      compute: { module, entryPoint, constants },
-    });
-    const layout = pipeline.getBindGroupLayout(0);
-    const bindGroups = bindingSets.map((set, i) =>
-      this.device.createBindGroup({
-        label: `${name} #${i}`,
-        layout,
-        entries: [
-          { binding: 0, resource: { buffer: this.paramsBuffer } },
-          ...set.map((r, j) => ({
-            binding: j + 1,
-            resource: r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler),
-          })),
-        ],
-      }),
-    );
-    this.kernels[name] = { pipeline, bindGroups };
   }
 
   // ---------------------------------------------------------------- per frame
@@ -1310,94 +825,61 @@ export class FluidSim {
     /** The frame's time left after this substep (s). */
     left = 0,
   ): void {
-    const f = this.pf;
-    const u = this.pu;
-    const c = this.cfg;
-    const o = this.origin;
-    u[0] = this.n;
-    u[1] = this.s;
-    u[2] = this.faceCount;
-    u[3] = this.particleCount;
-    f[4] = o[0];
-    f[5] = o[1];
-    f[6] = o[2];
-    f[7] = this.h;
-    f[8] = accel[0];
-    f[9] = accel[1];
-    f[10] = accel[2];
-    f[11] = 1 / this.h;
-    f[12] = omega[0];
-    f[13] = omega[1];
-    f[14] = omega[2];
-    f[15] = dt;
-    f[16] = this.radius;
-    f[17] = 0.25 * this.h;
-    f[18] = c.flipRatio;
-    f[19] = c.sor;
-    f[20] = c.particlesPerCell;
-    f[21] = c.driftCorrection;
-    f[22] = warmScale;
-    f[23] = MAX_SPEED;
-    f[24] = 0;
-    u[25] = this.renderN;
-    f[26] = this.renderVoxel;
-    f[27] = c.renderScale ** 3 / c.particlesPerCell;
-    f[28] = c.affineStrength;
-    f[29] = c.ghostBand * this.renderVoxel;
-    f[30] = SURFACE_ISO;
-    f[31] = Math.exp(-(c.damping + extraDamping) * dt);
-    f[32] = c.minOpenFace;
-    // Rotation from this frame back to the previous one (carries the sand round with the glass).
-    const m = rotation;
-    f.set([m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8], 0], 36);
-    f[48] = c.sandMaxThickness;
-    f[49] = Math.sin((c.sandReposeDeg * Math.PI) / 180);
-    f[50] = c.sandFlowSpeed;
-    f[51] = c.sandActiveLayer;
-    f[52] = this.sandN;
-    f[53] = 1 / this.sandN;
-    f[54] = frameDt / c.sandSubsteps;
-    f[55] = c.sandCreepSpeed;
-    f[64] = frameDt;
-    f[65] = this.moteN;
-    f[66] = this.time;
-    // The scene: the water's own motion on or not, the kelp, the water level at rest and the bed's.
-    const cur = this.currents;
-    f[68] = cur ? 1 : 0;
-    f[69] = this.kelp?.active || this.reef?.active ? 1 : 0;
-    f[70] = this.restLevel;
-    f[71] = c.sandLevel;
-    f.set(cur ?? [0, 0, 0, 0], 72);
-    // The bed: the reef rock in it or not (and the sand's resting shape round it); the globe's
-    // orientation (the rock turns with it).
-    f[76] = this.rock ? 1 : 0;
-    f[77] = this.clarity;
-    f[78] = this.rock ? 1 : 0;
-    const g = this.globeRotation;
-    f.set([g[0], g[1], g[2], 0, g[3], g[4], g[5], 0, g[6], g[7], g[8], 0], 80);
-    // The water's colour and clarity; the sea foam globe's white water.
-    const wc = this.waterColour;
-    f.set([wc[0] * this.clarity, wc[1] * this.clarity, wc[2] * this.clarity, 0], 92);
     const ww = this.whitewater;
-    f.set([this.foaming ? ww.foamRate : 0, this.foaming ? ww.bubbleRate : 0, ww.m, c.gravity], 96);
     const sp = this.splash;
-    f.set([this.splashing ? sp.bubbleRate : 0, this.splashing ? sp.sprayRate : 0, 0, 0], 100);
-    f[67] = left;
-    f[24] = this.frameIndex;
-    f[35] = this.lightN;
-    f[34] = 2 * c.particleShift * this.renderVoxel * this.renderVoxel;
-    f[33] = this.outerRadius;
-    const sun = this.light.sunDirection;
-    const sl = Math.hypot(sun[0], sun[1], sun[2]);
-    f.set([sun[0] / sl, sun[1] / sl, sun[2] / sl, this.light.causticRays], 56);
-    f.set([...this.light.sunIrradiance, this.causticN], 60);
+    writeSimParams(
+      this.pf,
+      this.pu,
+      {
+        cfg: this.cfg,
+        light: this.light,
+        n: this.n,
+        s: this.s,
+        faceCount: this.faceCount,
+        particleCount: this.particleCount,
+        origin: this.origin,
+        h: this.h,
+        radius: this.radius,
+        outerRadius: this.outerRadius,
+        renderN: this.renderN,
+        renderVoxel: this.renderVoxel,
+        sandN: this.sandN,
+        causticN: this.causticN,
+        lightN: this.lightN,
+        moteN: this.moteN,
+        frameIndex: this.frameIndex,
+        time: this.time,
+        restLevel: this.restLevel,
+        currents: this.currents,
+        creaturesActive: !!(this.kelp?.active || this.reef?.active),
+        rock: this.rock,
+        clarity: this.clarity,
+        waterColour: this.waterColour,
+        globeRotation: this.globeRotation,
+        foaming: this.foaming,
+        foamRate: ww.foamRate,
+        bubbleRate: ww.bubbleRate,
+        foamM: ww.m,
+        splashing: this.splashing,
+        splashBubbleRate: sp.bubbleRate,
+        splashSprayRate: sp.sprayRate,
+      },
+      dt,
+      accel,
+      omega,
+      rotation,
+      warmScale,
+      extraDamping,
+      frameDt,
+      left,
+    );
     this.device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
   }
 
   /** texture: into the 3D texture too (a frame's last substep, and new water). */
   private encodeDensity(enc: GPUCommandEncoder, texture = true): void {
     enc.clearBuffer(this.buffers.dens);
-    let pass = this.beginPass(enc, 'density field');
+    let pass = this.profiler.beginPass(enc, 'density field');
     // (By blocks once the particles are sorted: splat.wgsl's arrays are sized for renderScale 2.)
     if (this.sorted && this.cfg.renderScale === 2) {
       const nb = Math.ceil(this.n / SORT_BLOCK);
@@ -1405,9 +887,9 @@ export class FluidSim {
     } else {
       this.run(pass, 'splat', this.particleGroups(), this.cur);
     }
-    if (this.prof?.fine) {
+    if (this.profiler.fine) {
       pass.end();
-      pass = this.beginPass(enc, 'density blur');
+      pass = this.profiler.beginPass(enc, 'density blur');
     }
     const m = this.renderN;
     this.run(pass, texture ? 'blurTex' : 'blur', [Math.ceil(m / 16), Math.ceil(m / 16), Math.ceil(m / BLUR_RUN)]);
@@ -1417,7 +899,7 @@ export class FluidSim {
   /** The koi's shape into its field (from its pose, written by Koi.ts before this frame's
    *  step). */
   private encodeKoiBake(enc: GPUCommandEncoder): void {
-    const pass = this.beginPass(enc, 'koi bake');
+    const pass = this.profiler.beginPass(enc, 'koi bake');
     this.run(pass, 'koiBake', [KOI_FIELD[0] / 4, KOI_FIELD[1] / 4, KOI_FIELD[2] / 4]);
     pass.end();
   }
@@ -1425,7 +907,7 @@ export class FluidSim {
   /** The clownfish's shapes into their fields (from their poses, written before this frame's
    *  step). */
   private encodeClownBake(enc: GPUCommandEncoder): void {
-    const pass = this.beginPass(enc, 'clownfish bake');
+    const pass = this.profiler.beginPass(enc, 'clownfish bake');
     this.run(pass, 'clownBake', [CLOWN_FIELD[0] / 4, CLOWN_FIELD[1] / 4, (CLOWN_FIELD[2] * CLOWN_FISH) / 4]);
     pass.end();
   }
@@ -1438,7 +920,7 @@ export class FluidSim {
     enc.clearBuffer(kb.cellCount);
     enc.clearBuffer(kb.refTotal);
     enc.clearBuffer(kb.shadeAcc);
-    const pass = this.beginPass(enc, 'kelp build');
+    const pass = this.profiler.beginPass(enc, 'kelp build');
     const pg: Dispatch = [Math.ceil(k.data.primCount / 64), 1, 1];
     this.run(pass, 'kelpPrims', pg);
     const cg = KELP_GRID / 4;
@@ -1457,7 +939,7 @@ export class FluidSim {
     enc.clearBuffer(rb.cellCount);
     enc.clearBuffer(rb.refTotal);
     enc.clearBuffer(rb.shadeAcc);
-    const pass = this.beginPass(enc, 'reef build');
+    const pass = this.profiler.beginPass(enc, 'reef build');
     this.run(pass, 'reefVerts', [Math.ceil((BODY_VERTS + MAX_FISH * (FISH_POINTS - 1)) / 64), 1, 1]);
     const pg: Dispatch = [Math.ceil(r.data.primCount / 64), 1, 1];
     this.run(pass, 'reefPrims', pg);
@@ -1475,7 +957,7 @@ export class FluidSim {
   private encodeRt(enc: GPUCommandEncoder, edges: boolean): void {
     const rt = this.rt!;
     rt.writeParams(edges);
-    const pass = this.beginPass(enc, 'rt regions');
+    const pass = this.profiler.beginPass(enc, 'rt regions');
     const nb = this.renderN / rt.brick;
     this.run(pass, 'rtColumns', [Math.ceil(nb / 8), Math.ceil(nb / 8), 1]);
     const g = Math.ceil(nb / 4);
@@ -1491,7 +973,7 @@ export class FluidSim {
   private encodeCaustics(enc: GPUCommandEncoder): void {
     enc.clearBuffer(this.buffers.causticAcc);
     enc.clearBuffer(this.buffers.lightAcc);
-    const pass = this.beginPass(enc, 'photons');
+    const pass = this.profiler.beginPass(enc, 'photons');
     const rays = Math.ceil(this.light.causticRays / 16);
     this.run(pass, 'caustics', [rays, rays, 1]);
     const cg = Math.ceil(this.causticN / 16);
