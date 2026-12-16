@@ -20,6 +20,7 @@ import * as THREE from 'three/webgpu';
 import type { GlobeConfig } from '../config';
 import { advanceGlobeGlide, type Glide } from './globeGlide';
 import { stepGlobeSprings, updateGlobeKinematics } from './globeRig';
+import { canvasPointerPos, computeGlobeScreenRadius, computeTouchSpread, projectWorldToScreen } from './globeScreen';
 import type { Vec3 } from '../sim/FluidSim';
 
 // While held, the globe follows the hand through a critically damped spring (~0.1 s): tilts
@@ -372,21 +373,16 @@ export class GlobeController {
   // ------------------------------------------------------------ pointer input
 
   private pointerPos(e: PointerEvent, out: THREE.Vector2): THREE.Vector2 {
-    const r = this.canvas.getBoundingClientRect();
-    return out.set(e.clientX - r.left, e.clientY - r.top);
+    return canvasPointerPos(this.canvas, e, out);
   }
 
   /** Projects a world point to canvas CSS pixels (y down). */
   private toScreen(world: THREE.Vector3, out: THREE.Vector2): THREE.Vector2 {
-    const v = this.tmp.copy(world).project(this.camera);
-    const r = this.canvas.getBoundingClientRect();
-    return out.set((v.x * 0.5 + 0.5) * r.width, (0.5 - v.y * 0.5) * r.height);
+    return projectWorldToScreen(world, this.camera, this.canvas, this.tmp, out);
   }
 
   private globeScreenRadius(centerPx: THREE.Vector2): number {
-    const right = this.tmp2.setFromMatrixColumn(this.camera.matrixWorld, 0);
-    const edge = this.toScreen(right.multiplyScalar(this.cfg.outerRadius).add(this.center), new THREE.Vector2());
-    return edge.distanceTo(centerPx);
+    return computeGlobeScreenRadius(this.center, centerPx, this.cfg.outerRadius, this.camera, this.canvas, this.tmp, this.tmp2);
   }
 
   private overGlobe(p: THREE.Vector2): boolean {
@@ -485,8 +481,7 @@ export class GlobeController {
   }
 
   private touchSpread(): number {
-    const pts = [...this.touches.values()];
-    return pts.length >= 2 ? pts[0].distanceTo(pts[1]) : 0;
+    return computeTouchSpread(this.touches);
   }
 
   private onWheel = (e: WheelEvent): void => {

@@ -22,6 +22,7 @@ import { add, approach, clamp, cross, dot, len, mul, norm as normVec, rotate, sm
 import { Crown } from './clownShape';
 import { buildClownSpine, straightenClownBody, updateClownEyes } from './clownMotion';
 import { updateClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
+import { aroundCrown, globeToSim, pickClownSpot, planClownSwim } from './clownSpots';
 
 export { Crown, type Vec3 };
 
@@ -178,29 +179,18 @@ export class Clownfish implements Feeder {
 
   /** A globe-frame point to the sim frame. */
   private static toSim(m: ArrayLike<number>, g: Vec3): Vec3 {
-    return [m[0] * g[0] + m[3] * g[1] + m[6] * g[2], m[1] * g[0] + m[4] * g[1] + m[7] * g[2], m[2] * g[0] + m[5] * g[1] + m[8] * g[2]];
+    return globeToSim(m, g);
   }
 
   /** A point round the anemone (its frame: distance from the axis, angle, height above the foot). */
   private around(rho: number, theta: number, h: number): Vec3 {
-    const f = this.crown.foot;
-    return [f[0] + rho * Math.cos(theta), f[1] + h, f[2] + rho * Math.sin(theta)];
+    return aroundCrown(this.crown, rho, theta, h);
   }
 
   /** A new spot to nestle in: mostly on the side of the crown facing the room (where it can be
    *  seen), sometimes anywhere; never on the partner's. near: close to the last. */
   private pickSpot(anywhere: boolean, near = false): void {
-    const other = this.partner?.spot;
-    for (let k = 0; k < 12; k++) {
-      const theta = near ? this.spot.theta + (this.rand() - 0.5) * 0.9 : Math.PI / 2 + (this.rand() - 0.5) * (anywhere || this.rand() < 0.2 ? 5.5 : 2.4);
-      const rho = near ? clamp(this.spot.rho + (this.rand() - 0.5) * 0.08, 0.07, 0.25) : 0.08 + 0.17 * this.rand();
-      if (other) {
-        const d = Math.hypot(rho * Math.cos(theta) - other.rho * Math.cos(other.theta), rho * Math.sin(theta) - other.rho * Math.sin(other.theta));
-        if (d < 0.12) continue;
-      }
-      this.spot = { rho, theta, yaw: (this.rand() - 0.5) * 1.1, pitch: 0.32 + 0.3 * this.rand() };
-      return;
-    }
+    this.spot = pickClownSpot(this.spot, this.partner?.spot, anywhere, near, this.rand);
   }
 
   /** Where its head pokes out of the crown at its spot (sim frame); deeper when hiding. */
@@ -219,19 +209,7 @@ export class Clownfish implements Feeder {
 
   /** A swim out and round the anemone: a few points (globe frame) on a loop, mostly in front. */
   private planSwim(): void {
-    const start = this.spot.theta;
-    const dir = this.rand() < 0.5 ? -1 : 1;
-    const n = 2 + Math.floor(this.rand() * 3);
-    this.path = [];
-    let theta = start + dir * (0.3 + 0.4 * this.rand());
-    for (let k = 0; k < n; k++) {
-      const rho = 0.3 + 0.2 * this.rand();
-      const h = this.crown.height(0.1) + 0.04 + 0.2 * this.rand();
-      // (Kept round the front, where it can be seen, swinging back the other way past the sides.)
-      if (Math.abs(Math.atan2(Math.sin(theta - Math.PI / 2), Math.cos(theta - Math.PI / 2))) > 1.3) theta = Math.PI / 2 + Math.sign(Math.sin(theta)) * 1.2 * dir;
-      this.path.push(this.around(rho, theta, h));
-      theta += dir * (0.5 + 0.7 * this.rand());
-    }
+    this.path = planClownSwim(this.crown, this.spot.theta, this.rand);
   }
 
   // ------------------------------------------------------------------ behaviour

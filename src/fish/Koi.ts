@@ -26,6 +26,7 @@ import { mulberry32 } from '../math/random';
 import { add, approach, clamp, cross, dot, len, mul, norm, sub, wrap, type Vec3 } from '../math/vec3';
 import { buildKoiSpine, koiHalfThickness, pickKoiTarget } from './koiMotion';
 import { updateKoiBarbels, updateKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
+import { computeKoiAvoidance, summarizeKoiSense } from './koiSense';
 
 export type { Vec3 };
 
@@ -215,22 +216,8 @@ export class Koi implements Feeder {
     const head = this.chain[0];
 
     // --- what the fish feels -------------------------------------------------------------
-    let wet = 0;
-    let uSum: Vec3 = [0, 0, 0];
-    let sandClear = 1;
-    if (sn) {
-      for (let k = 0; k < BODY_PROBES.length; k++) {
-        if (sn.probes[4 * k + 3] > env.iso) {
-          wet++;
-          uSum = add(uSum, [sn.probes[4 * k], sn.probes[4 * k + 1], sn.probes[4 * k + 2]]);
-        }
-        sandClear = Math.min(sandClear, this.spine[BODY_PROBES[k]][1] - sn.sand[k]);
-      }
-    }
-    const submerged = sn ? wet / BODY_PROBES.length : 1;
-    const air = (k: number): number => (sn ? clamp(1 - sn.probes[4 * k + 3] / env.iso, 0, 1) : 0);
-    const airAbove = Math.max(air(6), air(7), 0.6 * air(8));
-    const exposed = submerged < 0.999 || air(6) > 0.3 || air(7) > 0.3;
+    const reading = summarizeKoiSense(sn, this.spine, BODY_PROBES, env.iso);
+    const { wet, submerged, uSum, sandClear, airAbove, exposed, air } = reading;
     this.debug = { submerged, airAbove, a6: air(6), a7: air(7), a8: air(8), sandClear };
 
     // --- behaviour -----------------------------------------------------------------------
@@ -267,32 +254,20 @@ export class Koi implements Feeder {
     else want = norm(sub(this.target, head));
 
     // Keep clear of the glass, the sand and the air: steering, growing smoothly as they near.
-    let avoid: Vec3 = [0, 0, 0];
-    const lookAhead = Math.max(0.12, 0.7 * this.speed);
-    for (const p of [head, add(head, mul(h, 0.12)), add(head, mul(h, lookAhead)), this.chain[5]]) {
-      const r = len(p);
-      const clear = env.radius - r - 0.05 * k;
-      // (After food by the glass it goes closer.)
-      const m = (this.state === 'feed' ? 0.07 : 0.16) * k;
-      if (clear < m) avoid = add(avoid, mul(p, (-2.6 * ((m - clear) / m) ** 2) / Math.max(r, 1e-6)));
-    }
-    if (sn) {
-      const clearSand = Math.min(head[1] - sn.sand[0], sandClear, this.spine[0][1] + 0.1 * h[1] - sn.sand[0]);
-      // (After food on the sand, or near it, it noses right down to it.)
-      const foodLow = this.state === 'feed' && this.food !== null && this.food.pos[1] - sn.sand[0] < 0.15 * k;
-      const ms = (foodLow ? 0.025 : 0.12) * k;
-      if (clearSand < ms) avoid = add(avoid, [0, 2.4 * ((ms - clearSand) / ms) ** 2, 0]);
-      const probes = this.probePoints();
-      for (const k of [9, 10, 11, 12, 13, 14, 15]) {
-        const at: Vec3 = [probes[4 * k], probes[4 * k + 1], probes[4 * k + 2]];
-        const dir = norm(sub(at, head));
-        if (air(k) > 0.3) avoid = add(avoid, add(mul(dir, -1.2 * air(k)), [0, -0.8 * air(k), 0]));
-        if (k <= 13 && !foodLow && at[1] < sn.sand[k] + 0.03) avoid = add(avoid, add(mul(dir, -0.8), [0, 0.8, 0]));
-      }
-      if (airAbove > 0) avoid = add(avoid, [0, -3 * airAbove, 0]);
-      // Early warning: air within ~0.13 above the back.
-      if (air(8) > 0) avoid = add(avoid, [0, -1.4 * air(8), 0]);
-    }
+    const avoid = computeKoiAvoidance({
+      head,
+      spine0Y: this.spine[0][1],
+      chain5: this.chain[5],
+      heading: h,
+      speed: this.speed,
+      scale: k,
+      radius: env.radius,
+      feeding: this.state === 'feed',
+      foodPosY: this.food ? this.food.pos[1] : null,
+      sn,
+      reading,
+      probes: sn ? this.probePoints() : new Float32Array(0),
+    });
     // How pressing the surroundings are: turns quicken as the glass, sand or air close in.
     const urgency = clamp(len(avoid) / 1.5, 0, 1);
     want = norm(add(want, avoid));
