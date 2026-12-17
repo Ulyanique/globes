@@ -18,12 +18,12 @@ import { CLOWN_SHAPE } from './clownWGSL';
 import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
-import { add, approach, clamp, len, mul, norm as normVec, smooth01, sub, type Vec3 } from '../math/vec3';
+import { add, approach, clamp, len, mul, norm as normVec, smooth01, type Vec3 } from '../math/vec3';
 import { Crown } from './clownShape';
 import { buildClownSpine, straightenClownBody, updateClownEyes } from './clownMotion';
 import { updateClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
 import { aroundCrown, buildClownProbePoints, globeToSim, pickClownSpot, planClownSwim, summarizeClownWater } from './clownSpots';
-import { steerClownMotion, type ClownState } from './clownSteer';
+import { stepClownBehavior, steerClownMotion, type ClownState } from './clownSteer';
 
 export { Crown, type Vec3 };
 
@@ -270,91 +270,46 @@ export class Clownfish implements Feeder {
     // --- what it feels: the water (carrying it when out), the air, a fright --------------------
     const { water, airAbove, startled } = summarizeClownWater(probes, env.iso, env.flow, env.handled, RUSH);
 
-    // --- what it does next ----------------------------------------------------------------------
-    this.timer -= dt;
-    if (startled && this.state !== 'hide') this.enter('hide');
-    // Food: out after it; when it is gone, back home (unless there is more).
-    if (this.food && this.state !== 'hide' && this.state !== 'feed') this.enter('feed');
-    else if (!this.food && this.state === 'feed') {
-      // (Fed by its own spot, it just settles back in; further out, it goes home to it.)
-      const home = len(sub(this.spotHead(m), this.head)) < 1.2 * TL;
-      this.enter(home ? 'peek' : 'return', true);
+    // --- what it does next, where it wants to be, and how fast ----------------------------------
+    const spotHead = this.spotHead(m);
+    const hideSpotHead = this.spotHead(m, 0.035);
+    const pathNext = this.path.length > 0 ? Clownfish.toSim(m, this.path[0]) : null;
+    const beh = stepClownBehavior({
+      dt,
+      time: this.time,
+      row: this.row,
+      tl: TL,
+      state: this.state,
+      timer: this.timer,
+      calmFor: this.calmFor,
+      followIn: this.followIn,
+      startled,
+      hasFood: !!this.food,
+      foodPoint: this.food ? this.foodPoint() : null,
+      head: this.head,
+      spotHead,
+      hideSpotHead,
+      pathNext,
+      fallbackAround: Clownfish.toSim(m, this.around(0.3, this.spot.theta, 0.3)),
+      look: this.look,
+      lookTarget: this.lookTarget,
+      dip: this.dip,
+      dipping: this.dipping,
+      rand: this.rand,
+    });
+    this.timer = beh.timer;
+    this.calmFor = beh.calmFor;
+    this.followIn = beh.followIn;
+    this.look = beh.look;
+    this.lookTarget = beh.lookTarget;
+    this.dip = beh.dip;
+    this.dipping = beh.dipping;
+    if (beh.transition) this.enter(beh.transition.state, beh.transition.keepSpot);
+    if (beh.shiftPath) {
+      this.path.shift();
+      if (this.path.length === 0) this.enter('return');
     }
-    if (this.followIn >= 0) {
-      this.followIn -= dt;
-      if (this.followIn < 0 && this.state === 'peek') this.enter('venture');
-    }
-    switch (this.state) {
-      case 'peek': {
-        // Looking about: the head turns now this way, now that, with pauses between.
-        if (Math.abs(this.look - this.lookTarget) < 0.03 && this.rand() < dt * 0.6) this.lookTarget = (this.rand() - 0.5) * 1.3;
-        this.look = approach(this.look, this.lookTarget, dt, 0.45);
-        // Now and then it sinks back in for a moment.
-        if (!this.dipping && this.dip < 0.002 && this.rand() < dt * 0.08) this.dipping = true;
-        else if (this.dipping && this.dip > 0.028 && this.rand() < dt * 0.9) this.dipping = false;
-        this.dip = approach(this.dip, this.dipping ? 0.032 : 0, dt, 0.35);
-        if (this.timer <= 0) {
-          const r = this.rand();
-          this.enter(r < 0.4 ? 'venture' : r < 0.75 ? 'shift' : 'peek');
-        }
-        break;
-      }
-      case 'shift':
-        if (len(sub(this.spotHead(m), this.head)) < 0.012 || this.timer <= 0) this.enter('peek');
-        break;
-      case 'venture':
-        if (this.path.length === 0 || this.timer <= 0) this.enter('return');
-        else if (len(sub(Clownfish.toSim(m, this.path[0]), this.head)) < 0.06) {
-          this.path.shift();
-          if (this.path.length === 0) this.enter('return');
-        }
-        break;
-      case 'return':
-        if (len(sub(this.spotHead(m), this.head)) < 0.015 || this.timer <= 0) this.enter('peek');
-        break;
-      case 'feed':
-        break;
-      case 'hide':
-        this.calmFor = startled ? 0 : this.calmFor + dt;
-        if (this.calmFor > 2) this.enter('peek');
-        break;
-    }
-    if (this.state !== 'peek') {
-      this.look = approach(this.look, 0, dt, 0.3);
-      this.dipping = false;
-      this.dip = approach(this.dip, 0, dt, 0.2);
-    }
-
-    // --- where it wants to be, and how fast ------------------------------------------------------
-    // In the crown it holds its place on its fins (a spring towards its spot); swimming, it
-    // steers along its way.
-    const nestled = this.state === 'peek' || this.state === 'hide';
-    let want: Vec3;
-    let speed: number;
-    let accel: number;
-    if (nestled) {
-      want = this.spotHead(m, this.state === 'hide' ? 0.035 : 0);
-      speed = this.state === 'hide' ? 2.2 * TL : 0.8 * TL;
-      accel = this.state === 'hide' ? 6 * TL : 1.2 * TL;
-    } else if (this.state === 'venture') {
-      want = Clownfish.toSim(m, this.path[0] ?? this.around(0.3, this.spot.theta, 0.3));
-      speed = (1.1 + 0.25 * Math.sin(this.time * 0.9 + this.row)) * TL;
-      accel = 2.5 * TL;
-    } else if (this.state === 'feed' && this.food) {
-      // Out after it: quick, slowing right up as it comes to it.
-      want = this.foodPoint();
-      speed = 1.6 * TL;
-      accel = 4 * TL;
-    } else if (this.state === 'return') {
-      // Darting back: fast, then braking into the tentacles.
-      want = this.spotHead(m);
-      speed = 3.2 * TL;
-      accel = 9 * TL;
-    } else {
-      want = this.spotHead(m);
-      speed = 0.45 * TL;
-      accel = 1.5 * TL;
-    }
+    const { nestled, want, speed, accel } = beh;
     const steered = steerClownMotion({
       dt,
       state: this.state,

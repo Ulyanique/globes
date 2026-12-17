@@ -32,12 +32,8 @@ import { encodeDensityPass } from './fluid/passes';
 import { GpuProfiler } from './fluid/profiler';
 import { encodeFluidReadback, startFluidReadback } from './fluid/readback';
 import { computeSeedPlan, fillHeight, type SeedDomain, type SeedPlan } from './fluid/seed';
-import {
-  encodeFlipSubstep,
-  encodeFrameTail,
-  encodeSandAndContainer,
-  type SubstepContext,
-} from './fluid/substep';
+import { runFluidSubsteps } from './fluid/frame';
+import { type SubstepContext } from './fluid/substep';
 import { createEmptyShadeTexture, createSimTextures } from './fluid/textures';
 
 export { fillHeight, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 };
@@ -396,56 +392,46 @@ export class FluidSim {
     this.prevRotation.set(Array.from({ length: 9 }, (_, k) => rotation[k]));
     this.globeRotation.set(Array.from({ length: 9 }, (_, k) => rotation[k]));
 
-    const b = this.buffers;
     const kelp = this.kelp?.active ? this.kelp : null;
     if (kelp) kelp.update(frameDt, rotation);
     const reef = this.reef?.active ? this.reef : null;
 
-    for (let i = 0; i < steps; i++) {
-      this.writeParams(sdt, bodyAccel, omega, this.back, this.prevDt > 0 ? sdt / this.prevDt : 1, extraDamping, dt, (steps - 1 - i) * sdt);
-      this.prevDt = sdt;
-
-      const enc = this.device.createCommandEncoder({ label: 'sim substep' });
-      enc.clearBuffer(b.accum);
-      enc.clearBuffer(b.cellCount);
-      if (i === 0) {
-        enc.clearBuffer(b.stats);
-        const turned = Math.abs(this.back[0] - 1) + Math.abs(this.back[4] - 1) + Math.abs(this.back[8] - 1) > 1e-9;
-        encodeSandAndContainer(this.substepContext(), enc, turned, cfg.sandSubsteps);
-      }
-
-      const next = encodeFlipSubstep(this.substepContext(), enc, {
-        pressureIterations: cfg.pressureIterations,
-        speed,
-        sdt,
-        drift: this.drift,
-        shed: this.foaming || this.splashing,
-        kelp,
-        reef,
-      });
-      this.cur = next.cur;
-      this.sorted = next.sorted;
-      this.drift = next.drift;
-
-      encodeFrameTail(this.substepContext(), enc, i === steps - 1, {
-        frameDt,
-        time: this.time,
-        frameIndex: this.frameIndex,
-        particleShift: cfg.particleShift,
-        koiVisible: this.koiVisible,
-        hasClownPose: !!this.clownPose,
-        foaming: this.foaming,
-        splashing: this.splashing,
-        devSkip: this.devSkip,
-        whitewater: this.whitewater,
-        splash: this.splash,
-        kelp,
-        reef,
-        rt: this.rt,
-        encodeReadback: () => this.encodeReadback(enc),
-      });
-      this.device.queue.submit([enc.finish()]);
-    }
+    const next = runFluidSubsteps({
+      device: this.device,
+      buffers: this.buffers,
+      back: this.back,
+      steps,
+      sdt,
+      dt,
+      speed,
+      prevDt: this.prevDt,
+      cur: this.cur,
+      sorted: this.sorted,
+      drift: this.drift,
+      sandSubsteps: cfg.sandSubsteps,
+      pressureIterations: cfg.pressureIterations,
+      particleShift: cfg.particleShift,
+      time: this.time,
+      frameIndex: this.frameIndex,
+      koiVisible: this.koiVisible,
+      hasClownPose: !!this.clownPose,
+      foaming: this.foaming,
+      splashing: this.splashing,
+      devSkip: this.devSkip,
+      whitewater: this.whitewater,
+      splash: this.splash,
+      kelp,
+      reef,
+      rt: this.rt,
+      writeParams: (warmScale, left) =>
+        this.writeParams(sdt, bodyAccel, omega, this.back, warmScale, extraDamping, dt, left),
+      context: () => this.substepContext(),
+      encodeReadback: (enc) => this.encodeReadback(enc),
+    });
+    this.prevDt = next.prevDt;
+    this.cur = next.cur;
+    this.sorted = next.sorted;
+    this.drift = next.drift;
 
     this.startReadback();
     this.profiler.startReadback();

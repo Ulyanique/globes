@@ -41,46 +41,30 @@ import {
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import foamWGSL from './shaders/foam.wgsl?raw';
 
-/** The pools' room (particles), and the queue's (g2p.wgsl FOAM_QUEUE: entries a frame). */
-const FOAM_CAP = 1 << 16;
-const BUBBLE_CAP = 1 << 17;
-const BOIL_CAP = 1 << 12;
-export const FOAM_QUEUE = 1 << 14;
-/** Where in the counts (ctrl) the queue's count is (foam.wgsl CTRL_QUEUE, g2p.wgsl
- *  FOAM_CTRL_QUEUE). */
-export const FOAM_CTRL_QUEUE = 20;
-/** The foam's bins and the boils' grid's cell (m of the surf's: times Foam.m). (The foam's
- *  grain - its particles, bins and the map's merge - is half the surf's, against the water's motion:
- *  in a globe the lace's holes are only a few centimetres of the surf's across, and must stay several
- *  particles wide to show.) */
-const BIN = 0.01;
-const BOIL_CELL = 0.16;
-/** The foam map's texels a side and its levels; the surface map's columns a side; the aeration
- *  grid's voxels a side (all over the glass's square, or cube). */
-export const FOAM_MAP_N = 512;
-/** The renderer's copy of the sorted foam (foam.wgsl wwFoamExport): particles a row, and bins' starts
- *  a row. */
-export const FOAM_PART_W = 256;
-export const FOAM_BIN_W = 128;
-const MIPS = 7;
-const SURF_N = 128;
-export const AERATION_N = 64;
-const W_WORDS = 40;
-const CTRL_WORDS = 32;
-/** The tuning (foam.wgsl FoamParams foamK, bubK): the surf's, but a particle's radius (half: see
- *  BIN), a bubble parcel's aeration (here its share of the water's scattering, per world unit,
- *  filling an aeration voxel) and the chance a bubble come up leaves a fleck of foam (the surf's
- *  0.6). */
-const KNOBS = [0.008, 1 / 20, 0, 1.0, 4, 0.5, 0.15, 0.002];
-/** How much foam, and how many bubbles, the churned water sheds against the surf's. (Its
- *  foam mostly comes up with its bubbles, after: the shaken water clouds, then froths over.) */
-const FOAM_RATE = 0.04;
-const BUBBLE_RATE = 2.0;
-/** The chance a bubble come up wells up in a boil (the surf's 0.05, for its fewer bubbles). The
- *  boils, spreading out, push the foam into the rings and threads of its lace. */
-const BOIL_CHANCE = 0.03;
-/** The water a particle stood for when the surf's rates were set (8 cm cells of 8), m^3. */
-const DESIGN_VOLUME = (0.08 * 0.08 * 0.08) / 8;
+import {
+  AERATION_N,
+  BIN,
+  BOIL_CAP,
+  BOIL_CELL,
+  BOIL_CHANCE,
+  BUBBLE_CAP,
+  BUBBLE_RATE,
+  CTRL_WORDS,
+  FOAM_BIN_W,
+  FOAM_CAP,
+  FOAM_CTRL_QUEUE,
+  FOAM_KNOBS,
+  FOAM_MAP_N,
+  FOAM_PART_W,
+  FOAM_QUEUE,
+  FOAM_RATE,
+  MIPS,
+  SURF_N,
+  W_WORDS,
+  computeFoamDimensions,
+} from './foamConstants';
+
+export { AERATION_N, FOAM_BIN_W, FOAM_CTRL_QUEUE, FOAM_MAP_N, FOAM_PART_W, FOAM_QUEUE };
 
 export class Foam {
   /** The foam map (rgba8unorm, MIPS levels, FOAM_MAP_N a side, over the glass's square in x and
@@ -105,7 +89,7 @@ export class Foam {
   /** The water a particle stands for, against the surf's (whose rates these are). */
   readonly share: number;
   private readonly boilChance: number;
-  private readonly knobs = KNOBS.slice();
+  private readonly knobs = FOAM_KNOBS.slice();
   private readonly buffers: Record<string, GPUBuffer>;
   private readonly bubbles: GPUBuffer[];
   private readonly boils: GPUBuffer[];
@@ -126,17 +110,17 @@ export class Foam {
     h: number,
     particlesPerCell: number,
   ) {
-    this.m = gravity / 9.81;
+    const dims = computeFoamDimensions(radius, gravity, h, particlesPerCell);
+    this.m = dims.m;
     const q = new URLSearchParams(location.search);
     applyCsvParams(this.knobs, q.get('foamk'));
-    const share = (h / this.m) ** 3 / particlesPerCell / DESIGN_VOLUME;
-    this.share = share;
-    this.foamRate = parseNonNegParam(q, 'foamrate', FOAM_RATE) * share;
-    this.bubbleRate = parseNonNegParam(q, 'bubblerate', BUBBLE_RATE) * share;
+    this.share = dims.share;
+    this.foamRate = parseNonNegParam(q, 'foamrate', FOAM_RATE) * dims.share;
+    this.bubbleRate = parseNonNegParam(q, 'bubblerate', BUBBLE_RATE) * dims.share;
     this.boilChance = parseNonNegParam(q, 'boilrate', BOIL_CHANCE, 1);
-    this.binN = Math.ceil((2 * radius) / (BIN * this.m));
-    this.boilN = Math.ceil((2 * radius) / (BOIL_CELL * this.m));
-    const nBins = this.binN * this.binN + 1;
+    this.binN = dims.binN;
+    this.boilN = dims.boilN;
+    const nBins = dims.nBins;
     const res = createFoamResources(device, {
       foamCap: FOAM_CAP,
       bubbleCap: BUBBLE_CAP,

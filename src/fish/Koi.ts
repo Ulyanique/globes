@@ -33,7 +33,7 @@ import {
   koiFreeDistance,
   summarizeKoiSense,
 } from './koiSense';
-import { chooseKoiBurstDir, stepKoiBuoyancy, stepKoiSteering, type KoiState } from './koiSteer';
+import { chooseKoiBurstDir, stepKoiBehavior, stepKoiBuoyancy, stepKoiSteering, type KoiState } from './koiSteer';
 
 export type { Vec3 };
 
@@ -207,38 +207,29 @@ export class Koi implements Feeder {
     const { wet, submerged, uSum, sandClear, airAbove, exposed, air } = reading;
     this.debug = { submerged, airAbove, a6: air(6), a7: air(7), a8: air(8), sandClear };
 
-    // --- behaviour -----------------------------------------------------------------------
-    this.timer -= dt;
-    if (exposed && this.state !== 'escape') this.enter('escape', env);
-    // Food: off after it (and, once it is gone, a slow glide).
-    if (this.food && this.state !== 'escape' && this.state !== 'feed') this.enter('feed', env);
-    else if (!this.food && this.state === 'feed') this.enter('glide', env);
-    if (this.state === 'feed') {
-      // (Nothing else on its mind.)
-    } else if (this.state === 'escape') {
-      this.safeFor = exposed || airAbove > 0.05 ? 0 : this.safeFor + dt;
-      if (this.safeFor > 0.8) this.enter('cruise', env);
-    } else if (this.timer <= 0) {
-      const r = this.rand();
-      if (this.state === 'cruise') this.enter(r < 0.35 ? 'glide' : r < 0.6 ? 'hover' : r < 0.9 ? 'cruise' : 'burst', env);
-      else if (this.state === 'glide') this.enter(r < 0.7 ? 'cruise' : 'hover', env);
-      else if (this.state === 'hover') this.enter(r < 0.85 ? 'cruise' : 'burst', env);
-      else this.enter('glide', env);
-    }
-    if ((this.state === 'cruise' || this.state === 'hover') && len(sub(this.target, head)) < 0.12) {
-      this.target = this.pickTarget(env);
-    }
-
-    // --- where it wants to go ------------------------------------------------------------
+    // --- behaviour and target direction --------------------------------------------------
     const h = this.heading();
-    let want: Vec3;
-    if (this.state === 'burst') want = this.burstDir;
-    else if (this.state === 'escape') {
-      const c = sn ? sn.centroid : ([0, 0.5 * (env.sandLevel + env.level), 0] as Vec3);
-      want = norm(sub(add(c, [0, -0.04, 0]), head));
-    } else if (this.state === 'glide') want = norm(add(h, mul(norm(sub(this.target, head)), 0.4)));
-    else if (this.state === 'feed' && this.food) want = norm(sub(this.foodPoint(), head));
-    else want = norm(sub(this.target, head));
+    const beh = stepKoiBehavior({
+      dt,
+      state: this.state,
+      timer: this.timer,
+      safeFor: this.safeFor,
+      exposed,
+      airAbove,
+      hasFood: !!this.food,
+      foodPoint: this.food ? this.foodPoint() : null,
+      head,
+      heading: h,
+      target: this.target,
+      burstDir: this.burstDir,
+      centroid: sn ? sn.centroid : [0, 0.5 * (env.sandLevel + env.level), 0],
+      rand: this.rand,
+    });
+    this.timer = beh.timer;
+    this.safeFor = beh.safeFor;
+    if (beh.transition) this.enter(beh.transition, env);
+    if (beh.pickNewTarget) this.target = this.pickTarget(env);
+    let want: Vec3 = beh.want;
 
     // Keep clear of the glass, the sand and the air: steering, growing smoothly as they near.
     const avoid = computeKoiAvoidance({

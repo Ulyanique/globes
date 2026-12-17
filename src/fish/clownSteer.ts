@@ -99,3 +99,136 @@ export function steerClownMotion(s: ClownSteerInput): ClownSteerOutput {
 
   return { head, vel, facing, up, swing, turnRate, roll, speed: sp };
 }
+
+export interface ClownBehaviorInput {
+  dt: number;
+  time: number;
+  row: number;
+  tl: number;
+  state: ClownState;
+  timer: number;
+  calmFor: number;
+  followIn: number;
+  startled: boolean;
+  hasFood: boolean;
+  foodPoint: Vec3 | null;
+  head: Vec3;
+  spotHead: Vec3;
+  hideSpotHead: Vec3;
+  pathNext: Vec3 | null;
+  fallbackAround: Vec3;
+  look: number;
+  lookTarget: number;
+  dip: number;
+  dipping: boolean;
+  rand: () => number;
+}
+
+export interface ClownBehaviorResult {
+  timer: number;
+  calmFor: number;
+  followIn: number;
+  look: number;
+  lookTarget: number;
+  dip: number;
+  dipping: boolean;
+  transition: { state: ClownState; keepSpot?: boolean } | null;
+  shiftPath: boolean;
+  nestled: boolean;
+  want: Vec3;
+  speed: number;
+  accel: number;
+}
+
+/** Advances the clownfish behavior state machine, peek look/dip motion, and target kinematics. */
+export function stepClownBehavior(b: ClownBehaviorInput): ClownBehaviorResult {
+  const { dt, tl } = b;
+  let timer = b.timer - dt;
+  let calmFor = b.calmFor;
+  let followIn = b.followIn;
+  let look = b.look;
+  let lookTarget = b.lookTarget;
+  let dip = b.dip;
+  let dipping = b.dipping;
+  let state = b.state;
+  let transition: { state: ClownState; keepSpot?: boolean } | null = null;
+  let shiftPath = false;
+  const enter = (next: ClownState, keepSpot = false) => {
+    state = next;
+    transition = { state: next, keepSpot };
+  };
+
+  if (b.startled && state !== 'hide') enter('hide');
+  if (b.hasFood && state !== 'hide' && state !== 'feed') enter('feed');
+  else if (!b.hasFood && state === 'feed') {
+    const home = len(sub(b.spotHead, b.head)) < 1.2 * tl;
+    enter(home ? 'peek' : 'return', true);
+  }
+  if (followIn >= 0) {
+    followIn -= dt;
+    if (followIn < 0 && state === 'peek') enter('venture');
+  }
+  switch (state) {
+    case 'peek': {
+      if (Math.abs(look - lookTarget) < 0.03 && b.rand() < dt * 0.6) lookTarget = (b.rand() - 0.5) * 1.3;
+      look = approach(look, lookTarget, dt, 0.45);
+      if (!dipping && dip < 0.002 && b.rand() < dt * 0.08) dipping = true;
+      else if (dipping && dip > 0.028 && b.rand() < dt * 0.9) dipping = false;
+      dip = approach(dip, dipping ? 0.032 : 0, dt, 0.35);
+      if (timer <= 0) {
+        const r = b.rand();
+        enter(r < 0.4 ? 'venture' : r < 0.75 ? 'shift' : 'peek');
+      }
+      break;
+    }
+    case 'shift':
+      if (len(sub(b.spotHead, b.head)) < 0.012 || timer <= 0) enter('peek');
+      break;
+    case 'venture':
+      if (!b.pathNext || timer <= 0) enter('return');
+      else if (len(sub(b.pathNext, b.head)) < 0.06) shiftPath = true;
+      break;
+    case 'return':
+      if (len(sub(b.spotHead, b.head)) < 0.015 || timer <= 0) enter('peek');
+      break;
+    case 'feed':
+      break;
+    case 'hide':
+      calmFor = b.startled ? 0 : calmFor + dt;
+      if (calmFor > 2) enter('peek');
+      break;
+  }
+  if (state !== 'peek') {
+    look = approach(look, 0, dt, 0.3);
+    dipping = false;
+    dip = approach(dip, 0, dt, 0.2);
+  }
+
+  const nestled = state === 'peek' || state === 'hide';
+  let want: Vec3;
+  let speed: number;
+  let accel: number;
+  if (nestled) {
+    want = state === 'hide' ? b.hideSpotHead : b.spotHead;
+    speed = state === 'hide' ? 2.2 * tl : 0.8 * tl;
+    accel = state === 'hide' ? 6 * tl : 1.2 * tl;
+  } else if (state === 'venture') {
+    want = b.pathNext ?? b.fallbackAround;
+    speed = (1.1 + 0.25 * Math.sin(b.time * 0.9 + b.row)) * tl;
+    accel = 2.5 * tl;
+  } else if (state === 'feed' && b.foodPoint) {
+    want = b.foodPoint;
+    speed = 1.6 * tl;
+    accel = 4 * tl;
+  } else if (state === 'return') {
+    want = b.spotHead;
+    speed = 3.2 * tl;
+    accel = 9 * tl;
+  } else {
+    want = b.spotHead;
+    speed = 0.45 * tl;
+    accel = 1.5 * tl;
+  }
+
+  return { timer, calmFor, followIn, look, lookTarget, dip, dipping, transition, shiftPath, nestled, want, speed, accel };
+}

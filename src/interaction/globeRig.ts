@@ -105,3 +105,37 @@ export function updateGlobeKinematics(
   out.omega[1] = sn * wx + c * wy;
   out.omega[2] = s.thetaVel + s.twistVel * Math.sin(s.lean);
 }
+
+/** Places the orbit camera looking at target shifted by pan. */
+export function placeGlobeCamera(
+  camera: THREE.PerspectiveCamera,
+  targetBase: THREE.Vector3,
+  pan: number,
+  distance: number,
+  elevation: number,
+  tmp: THREE.Vector3,
+): void {
+  const target = tmp.copy(targetBase);
+  target.x += pan;
+  camera.position.set(
+    target.x,
+    target.y + distance * Math.sin(elevation),
+    target.z + distance * Math.cos(elevation),
+  );
+  camera.lookAt(target);
+  camera.updateMatrixWorld();
+}
+
+/** Computes clamped linear acceleration from frame-to-frame velocity change. */
+export function updateFrameAccel(
+  prevVel: THREE.Vector3,
+  vel: THREE.Vector3,
+  out: THREE.Vector3,
+  dt: number,
+  maxAccelG: number,
+  gravity: number,
+): void {
+  out.subVectors(vel, prevVel).divideScalar(dt);
+  const cap = maxAccelG * gravity;
+  if (out.length() > cap) out.setLength(cap);
+}

@@ -19,7 +19,7 @@
 import * as THREE from 'three/webgpu';
 import type { GlobeConfig } from '../config';
 import { advanceGlobeGlide, type Glide } from './globeGlide';
-import { stepGlobeSprings, updateGlobeKinematics } from './globeRig';
+import { placeGlobeCamera, stepGlobeSprings, updateFrameAccel, updateGlobeKinematics } from './globeRig';
 import {
   canvasPointerPos,
   computeGlobeScreenRadius,
@@ -284,10 +284,7 @@ export class GlobeController {
     this.advanceGlide(dt);
 
     this.updateKinematics(dt);
-    // Average acceleration over the frame, consistent with the motion actually taken.
-    this.centerAccel.subVectors(this.centerVel, this.prevVel).divideScalar(dt);
-    const cap = MAX_FRAME_ACCEL_G * gravity;
-    if (this.centerAccel.length() > cap) this.centerAccel.setLength(cap);
+    updateFrameAccel(this.prevVel, this.centerVel, this.centerAccel, dt, MAX_FRAME_ACCEL_G, gravity);
 
     this.distance += (this.targetDistance - this.distance) * (1 - Math.exp(-10 * dt));
     this.placeCamera();
@@ -331,16 +328,7 @@ export class GlobeController {
   }
 
   private placeCamera(): void {
-    const cam = this.camera;
-    const target = this.tmp.copy(CAMERA_TARGET);
-    target.x += this.pan;
-    cam.position.set(
-      target.x,
-      target.y + this.distance * Math.sin(CAMERA_ELEVATION),
-      target.z + this.distance * Math.cos(CAMERA_ELEVATION),
-    );
-    cam.lookAt(target);
-    cam.updateMatrixWorld();
+    placeGlobeCamera(this.camera, CAMERA_TARGET, this.pan, this.distance, CAMERA_ELEVATION, this.tmp);
   }
 
   // ------------------------------------------------------------ pointer input

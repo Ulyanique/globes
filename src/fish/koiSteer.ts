@@ -150,3 +150,63 @@ export function chooseKoiBurstDir(
   }
   return burstDir;
 }
+
+export interface KoiBehaviorInput {
+  dt: number;
+  state: KoiState;
+  timer: number;
+  safeFor: number;
+  exposed: boolean;
+  airAbove: number;
+  hasFood: boolean;
+  foodPoint: Vec3 | null;
+  head: Vec3;
+  heading: Vec3;
+  target: Vec3;
+  burstDir: Vec3;
+  centroid: Vec3;
+  rand: () => number;
+}
+
+export interface KoiBehaviorResult {
+  timer: number;
+  safeFor: number;
+  transition: KoiState | null;
+  pickNewTarget: boolean;
+  want: Vec3;
+}
+
+/** Advances the koi behavior state machine and selects its desired swimming direction. */
+export function stepKoiBehavior(b: KoiBehaviorInput): KoiBehaviorResult {
+  let state = b.state;
+  const timer = b.timer - b.dt;
+  let safeFor = b.safeFor;
+  let transition: KoiState | null = null;
+  const enter = (next: KoiState) => {
+    state = next;
+    transition = next;
+  };
+  if (b.exposed && state !== 'escape') enter('escape');
+  if (b.hasFood && state !== 'escape' && state !== 'feed') enter('feed');
+  else if (!b.hasFood && state === 'feed') enter('glide');
+  if (state === 'feed') {
+    // Nothing else on its mind.
+  } else if (state === 'escape') {
+    safeFor = b.exposed || b.airAbove > 0.05 ? 0 : safeFor + b.dt;
+    if (safeFor > 0.8) enter('cruise');
+  } else if (timer <= 0) {
+    const r = b.rand();
+    if (state === 'cruise') enter(r < 0.35 ? 'glide' : r < 0.6 ? 'hover' : r < 0.9 ? 'cruise' : 'burst');
+    else if (state === 'glide') enter(r < 0.7 ? 'cruise' : 'hover');
+    else if (state === 'hover') enter(r < 0.85 ? 'cruise' : 'burst');
+    else enter('glide');
+  }
+  const pickNewTarget = (state === 'cruise' || state === 'hover') && len(sub(b.target, b.head)) < 0.12;
+  let want: Vec3;
+  if (state === 'burst') want = b.burstDir;
+  else if (state === 'escape') want = norm(sub(add(b.centroid, [0, -0.04, 0]), b.head));
+  else if (state === 'glide') want = norm(add(b.heading, mul(norm(sub(b.target, b.head)), 0.4)));
+  else if (state === 'feed' && b.foodPoint) want = norm(sub(b.foodPoint, b.head));
+  else want = norm(sub(b.target, b.head));
+  return { timer, safeFor, transition, pickNewTarget, want };
+}
