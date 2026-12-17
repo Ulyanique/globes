@@ -72,7 +72,7 @@ export async function loadDesk(info: DesktopSceneInfo): Promise<Desk> {
   }
   const bitmap = canvas.transferToImageBitmap();
 
-  const texture = new THREE.Texture(bitmap as unknown as HTMLImageElement);
+  const texture = new THREE.Texture(bitmap);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.flipY = false;
   texture.generateMipmaps = false;

@@ -51,6 +51,7 @@ npm run dev       # the Electron app (Vite runs inside it, with hot reload)
 npm run web       # a Vite dev server: open the address it prints in a WebGPU browser
 npm run typecheck # TypeScript strict typecheck (tsc --noEmit)
 npm test          # unit, architecture (cycle-free), and WGSL snapshot tests
+npm run check     # full verification: typecheck, production build, and tests
 npm run build     # typecheck, then build the static site into dist/
 npm start         # build, then run the Electron app from dist/
 ```

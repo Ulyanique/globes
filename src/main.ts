@@ -94,7 +94,7 @@ async function startDesktop(stage: HTMLElement, params: URLSearchParams, host: D
 
 const params = new URLSearchParams(location.search);
 const stage = document.getElementById('stage') as HTMLElement;
-const host = (window as unknown as { globesHost?: DesktopHost & DesktopHostApi }).globesHost ?? null;
+const host = window.globesHost ?? null;
 
 if (params.get('mode') === 'desktop' && host) {
   startDesktop(stage, params, host).catch((err: unknown) => {

@@ -7,6 +7,7 @@
 // and in the bind group the stand-in's view becomes the top level.
 
 import * as THREE from 'three/webgpu';
+import { createExternalTexture } from '../gpu/externalTexture';
 import { TLAS_PARAM, asResource } from './rt';
 
 // (How the entry function declares the parameter that takes the top level, TLAS_PARAM.)
@@ -34,9 +35,7 @@ export class TlasBinding {
     };
     patchDevice(device, views, tlas);
 
-    const tex = new THREE.ExternalTexture(standIn);
-    (tex as unknown as { is3DTexture: boolean }).is3DTexture = true;
-    (tex as unknown as { image: object }).image = { width: 1, height: 1, depth: 1 };
+    const tex = createExternalTexture(standIn, { width: 1, height: 1, depth: 1 }, { is3D: true });
     tex.type = THREE.UnsignedIntType;
     tex.minFilter = THREE.NearestFilter;
     tex.magFilter = THREE.NearestFilter;

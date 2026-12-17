@@ -59,7 +59,6 @@ export function runWorld(world: World, params: URLSearchParams, hooks: { beforeR
 
   if (import.meta.env.DEV) {
     const tick = (dt: number) => advance(dt);
-    const g = window as unknown as { __globes?: object };
-    g.__globes = { ...g.__globes, THREE, ...world, tick, renderTimes };
+    window.__globes = { ...window.__globes, THREE, ...world, tick, renderTimes };
   }
 }

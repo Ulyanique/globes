@@ -4,30 +4,11 @@ import * as THREE from 'three/webgpu';
 import { texture, texture3D } from 'three/tsl';
 import { CLOWN_FIELD, CLOWN_FISH } from '../fish/clownWGSL';
 import { KOI_FIELD } from '../fish/koiWGSL';
+import { createExternalTexture } from '../gpu/externalTexture';
 import type { KelpForest } from '../kelp/KelpForest';
 import type { Reef } from '../reef/Reef';
 import { FluidSim } from '../sim/FluidSim';
 import { AERATION_N, FOAM_MAP_N } from '../sim/Foam';
-
-interface ExternalTextureMeta {
-  image: { width: number; height: number; depth?: number };
-  is3DTexture?: boolean;
-  wrapR?: THREE.Wrapping;
-}
-
-function createExternalTexture(
-  gpuTexture: GPUTexture,
-  image: ExternalTextureMeta['image'],
-  opts?: { is3D?: boolean; wrapR?: THREE.Wrapping },
-): THREE.ExternalTexture {
-  const tex = new THREE.ExternalTexture(gpuTexture);
-  // three's ExternalTexture extends Texture<null>; annotate runtime metadata expected by TSL.
-  const meta = tex as unknown as ExternalTextureMeta;
-  if (opts?.is3D) meta.is3DTexture = true;
-  meta.image = image;
-  if (opts?.wrapR !== undefined) meta.wrapR = opts.wrapR;
-  return tex;
-}
 
 /** Wraps one of the solver's 2D maps (sand thickness, caustics) for linear sampling in TSL. */
 export function wrapLinear2D(gpuTexture: GPUTexture, width: number, height = width): THREE.Texture {
