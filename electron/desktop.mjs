@@ -4,11 +4,13 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { screen } from 'electron';
-
-/** Fallback height of GNOME's top bar (logical pixels) when Wayland reports full bounds as workArea. */
-const GNOME_TOP_BAR = 32;
+import {
+  computeWindowRect,
+  parseGsettingValue,
+  parseWindowsWallpaper,
+  resolveWallpaperPath,
+} from './desktopHelpers.mjs';
 
 function execTrim(cmd, args) {
   try {
@@ -19,8 +21,7 @@ function execTrim(cmd, args) {
 }
 
 function gsetting(schema, key) {
-  const out = execTrim('gsettings', ['get', schema, key]);
-  return out === null ? null : out.replace(/^'|'$/g, '');
+  return parseGsettingValue(execTrim('gsettings', ['get', schema, key]));
 }
 
 function readBytes(filePath) {
@@ -33,20 +34,7 @@ function readBytes(filePath) {
 }
 
 function readWallpaperPath(raw) {
-  if (!raw) return null;
-  if (raw.startsWith('file://')) {
-    try {
-      return readBytes(fileURLToPath(raw));
-    } catch {
-      return null;
-    }
-  }
-  return readBytes(raw);
-}
-
-function isGnomeDesktop() {
-  const desktop = `${process.env.XDG_CURRENT_DESKTOP ?? ''} ${process.env.DESKTOP_SESSION ?? ''}`;
-  return /gnome/i.test(desktop);
+  return readBytes(resolveWallpaperPath(raw));
 }
 
 /** The current wallpaper: its file's bytes, how it is fitted to the screen, and the fill colour. */
@@ -57,8 +45,7 @@ function wallpaper() {
   }
   if (process.platform === 'win32') {
     const reg = execTrim('reg', ['query', 'HKCU\\Control Panel\\Desktop', '/v', 'WallPaper']);
-    const match = reg?.match(/REG_SZ\s+(.+)$/m);
-    return { bytes: readWallpaperPath(match?.[1]?.trim() ?? null), fit: 'zoom', color: '#000000' };
+    return { bytes: readWallpaperPath(parseWindowsWallpaper(reg)), fit: 'zoom', color: '#000000' };
   }
   const dark = gsetting('org.gnome.desktop.interface', 'color-scheme') === 'prefer-dark';
   const uri =
@@ -70,41 +57,12 @@ function wallpaper() {
   };
 }
 
-/**
- * The window's place on its monitor. Under X11 (and macOS/Windows) the window knows it. Under
- * Linux Wayland nobody tells a window where it is; centre it in display.workArea (falling back
- * to GNOME's top bar height only when workArea equals full bounds on a GNOME session).
- */
-function windowRect(win) {
-  const b = win.getContentBounds();
-  const display = screen.getDisplayMatching(b);
-  const m = display.bounds;
-  if (process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland' && !app_isX11()) {
-    const wa = display.workArea ?? m;
-    const sameAsBounds = wa.x === m.x && wa.y === m.y && wa.width === m.width && wa.height === m.height;
-    const area =
-      sameAsBounds && isGnomeDesktop()
-        ? { x: m.x, y: m.y + GNOME_TOP_BAR, width: m.width, height: m.height - GNOME_TOP_BAR }
-        : wa;
-    return {
-      display,
-      x: area.x + Math.round((area.width - b.width) / 2),
-      y: area.y + Math.round((area.height - b.height) / 2),
-      known: false,
-    };
-  }
-  return { display, x: b.x, y: b.y, known: true };
-}
-
-function app_isX11() {
-  return process.argv.some((a) => a === '--ozone-platform=x11');
-}
-
 /** Everything the desktop globe's page needs to draw what is behind it. */
 export function desktopScene(win) {
-  const r = windowRect(win);
-  const m = r.display.bounds;
   const b = win.getContentBounds();
+  const display = screen.getDisplayMatching(b);
+  const r = computeWindowRect(b, display);
+  const m = r.display.bounds;
   return {
     wallpaper: wallpaper(),
     monitor: { width: m.width, height: m.height, scale: r.display.scaleFactor },

@@ -4,8 +4,9 @@
 
 import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { desktopScene } from './desktop.mjs';
+import { buildPageUrl, computeViewerBounds, isAllowedDesktopGlobe } from './mainHelpers.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const useDist = app.isPackaged || process.env.GLOBES_DIST === '1';
@@ -34,17 +35,13 @@ let devUrl = null;
 
 /** The page's URL with these query parameters (plus any from GLOBES_QUERY, for development). */
 async function pageUrl(query = {}) {
-  const params = new URLSearchParams(process.env.GLOBES_QUERY ?? '');
-  for (const [k, v] of Object.entries(query)) params.set(k, v);
-  const search = params.size ? `?${params}` : '';
-  if (useDist) return pathToFileURL(path.join(root, 'dist', 'index.html')).href + search;
-  if (!devUrl) {
+  if (!useDist && !devUrl) {
     const { createServer } = await import('vite');
     devServer = await createServer({ root, server: { port: 5173, strictPort: false } });
     await devServer.listen();
     devUrl = devServer.resolvedUrls.local[0];
   }
-  return devUrl + search;
+  return buildPageUrl({ useDist, root, devUrl: devUrl ?? '', envQuery: process.env.GLOBES_QUERY ?? '', query });
 }
 
 const webPreferences = {
@@ -57,10 +54,9 @@ const webPreferences = {
 
 /** The app: the collection, one globe at a time. It opens at 16:9, and takes any shape after. */
 async function createAppWindow(globe) {
-  const area = screen.getPrimaryDisplay().workArea;
-  const height = Math.round(Math.min(1080, area.height * 0.8, (area.width * 0.8 * 9) / 16));
+  const { width, height } = computeViewerBounds(screen.getPrimaryDisplay().workArea);
   const win = new BrowserWindow({
-    width: Math.round((height * 16) / 9),
+    width,
     height,
     useContentSize: true,
     minWidth: 480,
@@ -114,7 +110,7 @@ async function createDesktopWindow(globe) {
 // never runs out of windows and quits in between). Only one globe is ever simulated: the new
 // window's page is still starting up when the viewer goes.
 ipcMain.handle('globes:add-to-desktop', async (event, globe) => {
-  if (!DESKTOP_GLOBES.has(globe)) throw new Error(`Unknown globe: ${globe}`);
+  if (!isAllowedDesktopGlobe(globe, DESKTOP_GLOBES)) throw new Error(`Unknown globe: ${globe}`);
   const viewer = BrowserWindow.fromWebContents(event.sender);
   const done = createDesktopWindow(globe);
   viewer?.close();
@@ -143,7 +139,7 @@ ipcMain.handle('globes:desktop-menu', (event, globe) => {
       label: 'Open Globes',
       click: async () => {
         try {
-          await createAppWindow(DESKTOP_GLOBES.has(globe) ? globe : undefined);
+          await createAppWindow(isAllowedDesktopGlobe(globe, DESKTOP_GLOBES) ? globe : undefined);
           win.close();
         } catch (err) {
           console.error('[globes] failed to open viewer:', err);
