@@ -164,7 +164,12 @@ export class AppUI {
   /** The first frame is up: lift the splash. */
   ready(): void {
     this.splash.classList.add('is-done');
-    this.splash.addEventListener('transitionend', () => this.splash.remove(), { once: true });
+    const remove = () => {
+      window.clearTimeout(timer);
+      this.splash.remove();
+    };
+    const timer = window.setTimeout(remove, 1200);
+    this.splash.addEventListener('transitionend', remove, { once: true });
   }
 
   /** Something went wrong before the globe could start. */

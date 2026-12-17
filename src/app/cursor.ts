@@ -150,11 +150,17 @@ export class Cursor {
     if (e.pointerType === 'touch') return;
     this.onMove(e);
     this.root.classList.add('is-down');
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const ripple = document.createElement('span');
     ripple.className = 'cursor-ripple';
     ripple.style.left = `${e.clientX}px`;
     ripple.style.top = `${e.clientY}px`;
-    ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
+    const remove = () => {
+      window.clearTimeout(timer);
+      ripple.remove();
+    };
+    const timer = window.setTimeout(remove, 1000);
+    ripple.addEventListener('animationend', remove, { once: true });
     this.root.append(ripple);
   };
 
