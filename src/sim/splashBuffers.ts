@@ -92,3 +92,42 @@ export async function buildSplashKernels(
   const built = await Promise.all(entries.map(([name, used]) => make(name, used)));
   return Object.fromEntries(entries.map(([name], i) => [name, built[i]]));
 }
+
+/** Builds the binding slot map for splash compute kernels. */
+export function buildSplashResourceMap(
+  params: GPUBuffer,
+  queue: GPUBuffer,
+  gridVel: GPUBuffer,
+  gridVelOld: GPUBuffer,
+  field: GPUBuffer,
+  queueCount: GPUBuffer,
+  ctrl: GPUBuffer,
+  b: Record<string, GPUBuffer>,
+  sand: GPUTextureView,
+  sandSampler: GPUSampler,
+  uniform: GPUBuffer,
+  grid: GPUTexture,
+  drops: GPUTexture,
+): Record<number, SplashResource> {
+  return {
+    0: params,
+    1: queue,
+    2: gridVel,
+    3: gridVelOld,
+    4: field,
+    5: queueCount,
+    6: ctrl,
+    7: b.bubbles,
+    8: b.spray,
+    9: b.drops,
+    10: b.gain,
+    11: b.wet,
+    12: b.dropMap,
+    13: b.bins,
+    18: sand,
+    19: sandSampler,
+    20: uniform,
+    21: grid.createView(),
+    22: drops.createView(),
+  };
+}

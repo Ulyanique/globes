@@ -120,3 +120,52 @@ export async function buildFoamKernels(
   const built = await Promise.all(entries.map(([name, used, groupSets]) => make(name, used, groupSets)));
   return Object.fromEntries(entries.map(([name], i) => [name, built[i]]));
 }
+
+/** Builds the two parity-indexed binding maps for foam compute kernels. */
+export function buildFoamResourceSets(
+  params: GPUBuffer,
+  queue: GPUBuffer,
+  gridVel: GPUBuffer,
+  gridVelOld: GPUBuffer,
+  field: GPUBuffer,
+  ctrl: GPUBuffer,
+  b: Record<string, GPUBuffer>,
+  bubbles: GPUBuffer[],
+  boils: GPUBuffer[],
+  sand: GPUTextureView,
+  sandSampler: GPUSampler,
+  uniform: GPUBuffer,
+  mip0: GPUTextureView,
+  aeration: GPUTexture,
+  particles: GPUTexture,
+  binTex: GPUTexture,
+): Record<number, FoamResource>[] {
+  const res = (p: number): Record<number, FoamResource> => ({
+    0: params,
+    1: queue,
+    2: gridVel,
+    3: gridVelOld,
+    4: field,
+    5: b.aerAcc,
+    6: ctrl,
+    7: b.foamS,
+    8: b.foamA,
+    9: bubbles[p],
+    10: bubbles[1 - p],
+    11: boils[p],
+    12: boils[1 - p],
+    13: b.boilGrid,
+    14: b.binStart,
+    15: b.binCount,
+    16: b.binFill,
+    17: b.surf,
+    18: sand,
+    19: sandSampler,
+    20: uniform,
+    21: mip0,
+    22: aeration.createView(),
+    24: particles.createView(),
+    25: binTex.createView(),
+  });
+  return [res(0), res(1)];
+}

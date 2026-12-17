@@ -13,7 +13,7 @@
 // rest (globe upright), world units (the glass radius is ~1).
 
 import { mulberry32 } from '../math/random';
-import { add, dot, len, mul, sub, unit as norm, type Vec3 } from '../math/vec3';
+import { unit as norm, type Vec3 } from '../math/vec3';
 import {
   BLADE_ROWS,
   bladeRowWidth,
@@ -22,6 +22,7 @@ import {
   generateFrondBlades,
   plantsOf,
   populateBladeNodes,
+  traceFrondStipe,
 } from './kelpGeometry';
 
 export { BLADE_ROWS, bladeRowWidth, bladeShape };
@@ -126,47 +127,9 @@ export function buildForest(radius: number, sandLevel: number, waterLevel: numbe
       const off = 0.012 + 0.018 * rand();
       const anchor: V3 = [plant.x + Math.cos(a) * off, sandLevel - BURIAL, plant.z + Math.sin(a) * off];
       const lean = 0.08 + 0.18 * rand();
-      let dir = norm([Math.cos(a) * lean, 1, Math.sin(a) * lean]);
-      // Where it trails once it reaches the surface.
-      let heading = a + (rand() - 0.5) * 1.2;
-      const first = BURIAL + 0.006;
-      const rest = (length - first) / (STIPE_NODES - 2);
-      const nodes: V3[] = [anchor];
-      const links = [0];
-      let p = anchor;
-      const top = waterLevel - 0.018;
-      const rMax = radius - 0.04;
-      for (let i = 1; i < STIPE_NODES; i++) {
-        const l = i === 1 ? first : rest;
-        // Nearing the surface it arches over gently into the direction it will trail (no link
-        // turning more than the stipe can: see kelp_sim.wgsl).
-        if (i > 1 && p[1] > top - 0.16) {
-          const want: V3 = [Math.cos(heading), 0, Math.sin(heading)];
-          const c = Math.max(-1, Math.min(1, dot(dir, want)));
-          const turn = Math.min(Math.acos(c), 0.2);
-          if (turn > 1e-4) {
-            const perp = norm(sub(want, mul(dir, c)));
-            dir = norm(add(mul(dir, Math.cos(turn)), mul(perp, Math.sin(turn))));
-          }
-        }
-        let q = add(p, mul(dir, l));
-        q[1] = Math.min(q[1], top);
-        const r = len(q);
-        if (r > rMax) {
-          // Against the glass: turn along it, the way it was going.
-          q = mul(q, rMax / r);
-          const s = Math.sign(dir[0] * -q[2] + dir[2] * q[0]) || 1;
-          heading = Math.atan2(q[0] * s, -q[2] * s);
-          dir = [Math.cos(heading), 0, Math.sin(heading)];
-        }
-        nodes.push(q);
-        links.push(l);
-        p = q;
-      }
-      // Some fronds are stouter than others; all thin towards the tip.
-      const stout = 0.8 + 0.45 * rand();
-      const radii: number[] = [];
-      for (let i = 0; i < STIPE_NODES; i++) radii.push((0.0058 - 0.0026 * (i / (STIPE_NODES - 1))) * stout);
+      const dir = norm([Math.cos(a) * lean, 1, Math.sin(a) * lean]);
+      const heading = a + (rand() - 0.5) * 1.2;
+      const { nodes, links, radii } = traceFrondStipe(anchor, dir, heading, length, BURIAL, STIPE_NODES, waterLevel, radius, rand);
       const fi = fronds.length;
       fronds.push({ nodes, links, radii, anchor });
 

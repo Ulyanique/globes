@@ -212,3 +212,54 @@ export function populateBladeNodes(
     }
   }
 }
+
+/** Traces a frond stipe upward from its holdfast anchor, arching along the water surface and glass. */
+export function traceFrondStipe(
+  anchor: Vec3,
+  initialDir: Vec3,
+  initialHeading: number,
+  length: number,
+  burial: number,
+  stipeNodes: number,
+  waterLevel: number,
+  radius: number,
+  rand: () => number,
+): { nodes: Vec3[]; links: number[]; radii: number[] } {
+  let dir = initialDir;
+  let heading = initialHeading;
+  const first = burial + 0.006;
+  const rest = (length - first) / (stipeNodes - 2);
+  const nodes: Vec3[] = [anchor];
+  const links = [0];
+  let p = anchor;
+  const top = waterLevel - 0.018;
+  const rMax = radius - 0.04;
+  for (let i = 1; i < stipeNodes; i++) {
+    const l = i === 1 ? first : rest;
+    if (i > 1 && p[1] > top - 0.16) {
+      const want: Vec3 = [Math.cos(heading), 0, Math.sin(heading)];
+      const c = Math.max(-1, Math.min(1, dot(dir, want)));
+      const turn = Math.min(Math.acos(c), 0.2);
+      if (turn > 1e-4) {
+        const perp = norm(sub(want, mul(dir, c)));
+        dir = norm(add(mul(dir, Math.cos(turn)), mul(perp, Math.sin(turn))));
+      }
+    }
+    let q = add(p, mul(dir, l));
+    q[1] = Math.min(q[1], top);
+    const r = len(q);
+    if (r > rMax) {
+      q = mul(q, rMax / r);
+      const s = Math.sign(dir[0] * -q[2] + dir[2] * q[0]) || 1;
+      heading = Math.atan2(q[0] * s, -q[2] * s);
+      dir = [Math.cos(heading), 0, Math.sin(heading)];
+    }
+    nodes.push(q);
+    links.push(l);
+    p = q;
+  }
+  const stout = 0.8 + 0.45 * rand();
+  const radii: number[] = [];
+  for (let i = 0; i < stipeNodes; i++) radii.push((0.0058 - 0.0026 * (i / (stipeNodes - 1))) * stout);
+  return { nodes, links, radii };
+}

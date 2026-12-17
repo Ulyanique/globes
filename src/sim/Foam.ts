@@ -24,7 +24,13 @@
 import commonWGSL from './shaders/common.wgsl?raw';
 import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import { applyCsvParams, parseNonNegParam } from './query';
-import { buildFoamKernels, createFoamResources, type FoamKernel, type FoamResource } from './foamBuffers';
+import {
+  buildFoamKernels,
+  buildFoamResourceSets,
+  createFoamResources,
+  type FoamKernel,
+  type FoamResource,
+} from './foamBuffers';
 import {
   FOAM_KERNEL_ENTRIES,
   encodeFoamMap,
@@ -169,36 +175,12 @@ export class Foam {
   /** The kernels, bound to the water's: its parameters, its grid's velocities (projected, and
    *  before the forces), its density field and the sand. */
   async init(params: GPUBuffer, gridVel: GPUBuffer, gridVelOld: GPUBuffer, field: GPUBuffer, sand: GPUTextureView, sandSampler: GPUSampler): Promise<void> {
-    const b = this.buffers;
     const mip = (l: number) => this.map.createView({ baseMipLevel: l, mipLevelCount: 1 });
-    // Every kernel's bindings, by the frame's parity (its bubbles' and boils' buffers in and out).
-    const res = (p: number): Record<number, FoamResource> => ({
-      0: params,
-      1: this.queue,
-      2: gridVel,
-      3: gridVelOld,
-      4: field,
-      5: b.aerAcc,
-      6: this.ctrl,
-      7: b.foamS,
-      8: b.foamA,
-      9: this.bubbles[p],
-      10: this.bubbles[1 - p],
-      11: this.boils[p],
-      12: this.boils[1 - p],
-      13: b.boilGrid,
-      14: b.binStart,
-      15: b.binCount,
-      16: b.binFill,
-      17: b.surf,
-      18: sand,
-      19: sandSampler,
-      20: this.uniform,
-      21: mip(0),
-      22: this.aeration.createView(),
-      24: this.particles.createView(),
-      25: this.binTex.createView(),
-    });
+    const sets = buildFoamResourceSets(
+      params, this.queue, gridVel, gridVelOld, field, this.ctrl, this.buffers,
+      this.bubbles, this.boils, sand, sandSampler, this.uniform, mip(0),
+      this.aeration, this.particles, this.binTex,
+    );
     const mipSets = Array.from({ length: MIPS - 1 }, (_, l) => ({ 21: mip(l + 1), 23: mip(l) }));
     const entries: [string, number[], Record<number, FoamResource>[]?][] = [
       ...FOAM_KERNEL_ENTRIES,
@@ -208,7 +190,7 @@ export class Foam {
       this.device,
       `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${foamWGSL}`,
       entries,
-      [res(0), res(1)],
+      sets,
     );
   }
 

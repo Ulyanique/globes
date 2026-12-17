@@ -18,7 +18,12 @@ import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import splashWGSL from './shaders/splash.wgsl?raw';
 import { FOAM_QUEUE } from './Foam';
-import { buildSplashKernels, createSplashResources, type SplashKernel, type SplashResource } from './splashBuffers';
+import {
+  buildSplashKernels,
+  buildSplashResourceMap,
+  createSplashResources,
+  type SplashKernel,
+} from './splashBuffers';
 import {
   SPLASH_KERNEL_ENTRIES,
   encodeSplashClear,
@@ -126,28 +131,10 @@ export class Splash {
    *  before the forces), its density field, the sand; and the queue g2p.wgsl fills, with its count
    *  (Foam.ts's). */
   async init(params: GPUBuffer, gridVel: GPUBuffer, gridVelOld: GPUBuffer, field: GPUBuffer, sand: GPUTextureView, sandSampler: GPUSampler, queue: GPUBuffer, queueCount: GPUBuffer): Promise<void> {
-    const b = this.buffers;
-    const res: Record<number, SplashResource> = {
-      0: params,
-      1: queue,
-      2: gridVel,
-      3: gridVelOld,
-      4: field,
-      5: queueCount,
-      6: this.ctrl,
-      7: b.bubbles,
-      8: b.spray,
-      9: b.drops,
-      10: b.gain,
-      11: b.wet,
-      12: b.dropMap,
-      13: b.bins,
-      18: sand,
-      19: sandSampler,
-      20: this.uniform,
-      21: this.grid.createView(),
-      22: this.drops.createView(),
-    };
+    const res = buildSplashResourceMap(
+      params, queue, gridVel, gridVelOld, field, queueCount,
+      this.ctrl, this.buffers, sand, sandSampler, this.uniform, this.grid, this.drops,
+    );
     this.kernels = await buildSplashKernels(
       this.device,
       `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${splashWGSL}`,
