@@ -138,6 +138,21 @@ describe('WGSL shader generation', () => {
         assert.ok(code.includes(marker), `${label} missing ${marker}`);
         assert.equal(hash16(code), EXPECTED_WGSL_HASHES[label], `${label} WGSL hash mismatch`);
       }
+
+      const { kelpSharedWGSL } = await load('/src/kelp/kelpShared.ts');
+      const { reefSharedWGSL } = await load('/src/reef/reefShared.ts');
+      const { MENISCUS_WGSL, meniscusConstsWGSL } = await load('/src/render/meniscus.ts');
+      const meniscusConsts = meniscusConstsWGSL(cfg.globeConfig);
+      for (const [label, code, marker] of [
+        ['kelpShared', kelpSharedWGSL(), 'struct KelpParams'],
+        ['reefShared', reefSharedWGSL(), 'struct ReefParams'],
+        ['meniscus', `${meniscusConsts}\n${MENISCUS_WGSL}`, 'fn globes_meniscus('],
+      ]) {
+        assertBalancedBraces(code, label);
+        assert.ok(!/\bundefined\b|\bNaN\b/.test(code), `${label} must not contain undefined or NaN`);
+        assert.ok(code.includes(marker), `${label} missing ${marker}`);
+      }
+      assert.ok(meniscusConsts.includes(`GLOBES_R_IN: f32 = ${cfg.globeConfig.innerRadius.toFixed(6)}`));
     });
   });
 });

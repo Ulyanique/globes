@@ -467,4 +467,65 @@ describe('fluid frame and creatureKernels helpers', () => {
       assert.equal(out.prevDt, 0.004);
     });
   });
+
+  it('encodes container build/restart passes and packs RT acceleration instances', async () => {
+    await withVite(async (load) => {
+      const { encodeContainerBuild, encodeRestartBuffers } = await load('/src/sim/fluid/container.ts');
+      const { INSTANCE_BYTES, RT_FEATURE, hasRayTracing, packInstance } = await load('/src/rt/rt.ts');
+
+      const events = [];
+      const buf = (name, size = 16) => ({ name, size });
+      const buffers = {
+        rockTop: buf('rockTop', 128),
+        rockPrev: buf('rockPrev', 128),
+        vel: buf('vel'),
+        affine: buf('affine'),
+        psi: buf('psi'),
+        causticPrev: buf('causticPrev'),
+        lightPrev: buf('lightPrev'),
+      };
+      const enc = {
+        clearBuffer: (b) => events.push(`clear:${b.name}`),
+        copyBufferToBuffer: (src, _so, dst, _do, sz) => events.push(`copy:${src.name}->${dst.name}:${sz}`),
+        beginComputePass: () => ({ end: () => events.push('end') }),
+      };
+      const run = (_p, name) => events.push(`run:${name}`);
+
+      encodeContainerBuild(enc, buffers, 8, 9, 8, run);
+      assert.deepEqual(events, [
+        'run:rockBed',
+        'end',
+        'copy:rockTop->rockPrev:128',
+        'run:sandSurface',
+        'run:sandExtend',
+        'run:solidFaces',
+        'run:initCells',
+        'end',
+      ]);
+
+      events.length = 0;
+      encodeRestartBuffers(enc, buffers, 8, 9, 8, () => events.push('clearEffects'), () => events.push('density'), run);
+      assert.deepEqual(events.slice(0, 6), [
+        'clear:vel',
+        'clear:affine',
+        'clear:psi',
+        'clear:causticPrev',
+        'clear:lightPrev',
+        'clearEffects',
+      ]);
+      assert.equal(events[events.length - 1], 'density');
+
+      assert.equal(hasRayTracing({ features: new Set([RT_FEATURE]) }), true);
+      assert.equal(hasRayTracing({ features: new Set() }), false);
+      const out = new ArrayBuffer(INSTANCE_BYTES * 2);
+      packInstance(out, 1, 7, 0x123456, 0xab);
+      const f = new Float32Array(out, INSTANCE_BYTES, 12);
+      const u = new Uint32Array(out, INSTANCE_BYTES + 48, 4);
+      assert.deepEqual(Array.from(f), [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+      assert.equal(u[0], 7);
+      assert.equal(u[1], ((0xab << 24) | 0x123456) >>> 0);
+      assert.equal(u[2], 0);
+      assert.equal(u[3], 0);
+    });
+  });
 });

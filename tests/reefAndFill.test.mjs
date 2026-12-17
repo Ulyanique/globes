@@ -105,3 +105,28 @@ describe('kelpLayout', () => {
     });
   });
 });
+
+describe('corals', () => {
+  it('builds deterministic, finite, tapering coral branch capsules', async () => {
+    await withVite(async (load) => {
+      const { buildCorals } = await load('/src/reef/corals.ts');
+      const a = buildCorals();
+      const b = buildCorals();
+      assert.ok(a.count > 0);
+      assert.equal(a.segs.length, a.count * 8);
+      assert.equal(a.info.length, a.count * 4);
+      assert.deepEqual(a.segs, b.segs);
+      assert.deepEqual(a.info, b.info);
+      for (let i = 0; i < a.count; i++) {
+        const s = i * 8;
+        const r0 = a.segs[s + 3];
+        const r1 = a.segs[s + 7];
+        assert.ok(r0 > 0 && r1 > 0 && r1 < r0, `branch ${i} must taper`);
+        const t0 = a.info[i * 4 + 1];
+        const t1 = a.info[i * 4 + 2];
+        assert.ok(t0 >= 0 && t1 <= 1 && t1 > t0, `branch ${i} level bounds invalid`);
+      }
+      assert.ok(a.segs.every(Number.isFinite));
+    });
+  });
+});

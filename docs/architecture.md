@@ -70,7 +70,7 @@ cycle-free, no `any`/`@ts-ignore`):
 **Tests & verification.** `npm run check` runs `npm run build && npm test`: `tsc --noEmit`
 (`strict`, `exactOptionalPropertyTypes`, `noFallthroughCasesInSwitch`, `noImplicitOverride`,
 `noImplicitReturns`, `verbatimModuleSyntax`, unused checks), `vite build`, and
-`node --test tests/*.test.mjs` (`24` suites, `67` tests covering pure helpers,
+`node --test tests/*.test.mjs` (`25` suites, `70` tests covering pure helpers,
 Electron/preload IPC contract, config/catalog invariants, zero circular runtime imports,
 `< 250`-line module cap, no `any`/`@ts-ignore`, balanced/referenced `src/sim/shaders/*.wgsl`,
 and SHA-256 snapshot parity for `41` assembled WGSL variants). `vite.config.ts` splits
