@@ -1,130 +1,70 @@
-// A koi swimming in the globe's water: behaviour, locomotion and fin dynamics on the CPU; its
-// pose goes to the GPU every frame (see koiWGSL.ts for the shape).
-//
-// Locomotion follows how carp-like (subcarangiform) fish swim:
-// - The head leads. It turns with a limited angular acceleration, so its path is made of
-//   smooth arcs, never sudden rotations; the backbone follows the path the head took
-//   (follow-the-leader), so the body bends through a turn the way a fish's body does.
-// - A travelling wave runs down the body (wavelength ~0.95 body lengths) with an amplitude
-//   envelope that is small behind the head and grows towards the tail (the Videler & Hess
-//   carangiform envelope). Tail-beat frequency and amplitude follow speed and thrust, so
-//   cruising is a slow, long sweep, a dart is a fast, wide one, and a glide is a fading wave.
-// - Behaviour alternates long slow cruises and glides with hovering (fins sculling) and the
-//   odd sudden dart, and always keeps clear of the glass, the sand and the air: if the water
-//   sloshes away and the fish is near the surface or exposed, it dives for the deep water.
-// - The fish is neutrally buoyant: it is carried by the water around it (the simulated flow,
-//   averaged over its body) with a damped lag for its inertia and drag; out of the water it
-//   falls. Its own swimming adds to that.
-// - Fins are light membranes: the paired fins are spring-damper sheets driven by the flow
-//   across them and by the body's accelerations (they trail, flutter and settle like cloth);
-//   the dorsal, anal and tail fins lean against the body's sideways motion and ripple.
+// A koi swimming in the globe's water: thin facade over koiTick, koiSteer, koiSense, koiPack, and koiMotion.
 
 import { KOI_SHAPE, KOI_SPINE, KOI_TEX_WIDTH } from './koiWGSL';
 import type { Feeder, FoodAim } from './FishFood';
-
 import { mulberry32 } from '../math/random';
-import { add, approach, clamp, len, mul, norm, sub, type Vec3 } from '../math/vec3';
-import { buildKoiSpine, koiHalfThickness, pickKoiTarget } from './koiMotion';
-import { createKoiPairedFins, stepKoiMedianFins, updateKoiBarbels, updateKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
+import { add, mul, sub } from '../math/vec3';
+import { createKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
+import { buildKoiProbePoints } from './koiSense';
 import {
-  advanceKoiChain,
-  buildKoiProbePoints,
-  computeKoiAvoidance,
-  koiFreeDistance,
-  summarizeKoiSense,
-} from './koiSense';
-import { chooseKoiBurstDir, stepKoiBehavior, stepKoiBuoyancy, stepKoiSteering, type KoiState } from './koiSteer';
+  BODY_PROBES,
+  koiHeading,
+  koiPickTarget,
+  stepKoiTick,
+  updateKoiFinsState,
+  updateKoiPose,
+  type KoiSimState,
+} from './koiTick';
+import { KOI_PROBES, type KoiConfig, type KoiEnv, type KoiSense, type Vec3 } from './koiTypes';
 
-export type { Vec3 };
-
-export interface KoiConfig {
-  /** Snout to tail-fin tip, world units (the globe's glass radius is 1). */
-  length: number;
-  seed: number;
-}
-
-/** The water around the fish, sampled on the GPU at the points from probePoints(). */
-export interface KoiSense {
-  /** Per probe: water velocity (xyz) and smoothed density (w; ~1 in water, 0 in air). */
-  probes: Float32Array;
-  /** Per probe: height of the sand surface under it. */
-  sand: Float32Array;
-  /** Mean position of the water. */
-  centroid: Vec3;
-  /** The water's simulated time (s) when this was read (readings arrive a frame or two late,
-   *  and not every frame). */
-  time: number;
-}
-
-export interface KoiEnv {
-  radius: number; // inner glass radius
-  level: number; // water level at rest
-  sandLevel: number; // sand level at rest
-  gravity: readonly [number, number, number]; // effective gravity in the sim frame (gravity minus the globe's acceleration)
-  iso: number; // density of the water surface
-}
-
-export const KOI_PROBES = 16;
-const BODY_PROBES = [1, 3, 5, 7, 10, 13];
-
-type State = KoiState;
-
-type PairedFin = KoiPairedFin;
+export { KOI_PROBES, type KoiConfig, type KoiEnv, type KoiSense, type Vec3 };
 
 export class Koi implements Feeder {
   readonly texture: GPUTexture;
-  /** Shown (and casting its shadow) or not. */
   visible = true;
-  /** Total length and body length (snout to tail base). */
   readonly TL: number;
   readonly LB: number;
-  /** Size relative to the 0.3-long fish the clearances were tuned for. */
-  private readonly scale: number;
+  readonly reach: number;
+  food: FoodAim | null = null;
+  gapeWant = 0;
 
+  private readonly scale: number;
   private readonly device: GPUDevice;
   private readonly data = new Float32Array(KOI_TEX_WIDTH * 4);
   private readonly seg: number;
   private readonly rand: () => number;
-
-  /** The path the head took: backbone points (snout first), one segment apart. */
-  private chain: Vec3[] = [];
-  /** Final spine (path + swimming wave) and its lateral speeds. */
-  private spine: Vec3[] = [];
-  private lateral: number[] = [];
-
-  private yaw = 0;
-  private pitch = 0;
-  private roll = 0;
-  private yawRate = 0;
-  private pitchRate = 0;
-  private speed = 0;
-  private drift: Vec3 = [0, 0, 0];
-  private phase = 0;
-  private freq = 0.6;
-  private amp = 0;
-  private activity = 0.15;
-  private up: Vec3 = [0, 1, 0];
-
-  private state: State = 'cruise';
-  private timer = 4;
-  private target: Vec3 = [0, -0.25, 0];
-  private burstDir: Vec3 = [1, 0, 0];
-  private safeFor = 0;
-  private time = 0;
-  private sense: KoiSense | null = null;
-
-  /** Food it is after (set by FishFood each frame), how wide to open its mouth for it, how far
-   *  from its mouth it sucks a flake in, and how far its lips are pushed out (0..1). */
-  food: FoodAim | null = null;
-  gapeWant = 0;
-  readonly reach: number;
-  private gape = 0;
-
-  private dorsal = { raise: 0.9, phase: 0 };
-  private caudal = { spread: 0.8, phase: 0 };
-  private anal = { raise: 0.9 };
-  private readonly paired: PairedFin[];
-  private barbelTips: Vec3[] = [];
+  private readonly paired: KoiPairedFin[];
+  private readonly s: KoiSimState = {
+    chain: [],
+    spine: [],
+    lateral: [],
+    yaw: 0,
+    pitch: 0,
+    roll: 0,
+    yawRate: 0,
+    pitchRate: 0,
+    speed: 0,
+    drift: [0, 0, 0],
+    phase: 0,
+    freq: 0.6,
+    amp: 0,
+    activity: 0.15,
+    up: [0, 1, 0],
+    state: 'cruise',
+    timer: 4,
+    target: [0, -0.25, 0],
+    burstDir: [1, 0, 0],
+    safeFor: 0,
+    time: 0,
+    sense: null,
+    gape: 0,
+    dorsal: { raise: 0.9, phase: 0 },
+    caudal: { spread: 0.8, phase: 0 },
+    anal: { raise: 0.9 },
+    barbelTips: [],
+    barbelBase: [],
+    debug: {},
+  };
 
   constructor(device: GPUDevice, cfg: KoiConfig, env: KoiEnv) {
     this.device = device;
@@ -140,295 +80,65 @@ export class Koi implements Feeder {
       format: 'rgba32float',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
-
     this.paired = createKoiPairedFins(this.rand);
 
-    // Start mid-water, heading across the globe.
     const y = 0.5 * (env.sandLevel + env.level);
-    this.yaw = this.rand() * Math.PI * 2;
-    const h = this.heading();
+    this.s.yaw = this.rand() * Math.PI * 2;
+    const h = koiHeading(this.s.yaw, this.s.pitch);
     const head: Vec3 = add([0, y, 0], mul(h, 0.5 * this.TL));
-    for (let i = 0; i < KOI_SPINE; i++) this.chain.push(sub(head, mul(h, i * this.seg)));
-    this.speed = 0.4 * this.TL;
-    this.target = this.pickTarget(env);
-    this.buildPose(0);
-    this.updateFins(0, env);
+    for (let i = 0; i < KOI_SPINE; i++) this.s.chain.push(sub(head, mul(h, i * this.seg)));
+    this.s.speed = 0.4 * this.TL;
+    this.s.target = koiPickTarget(this.s, env, this.scale, this.rand);
+    updateKoiPose(this.s, this.seg);
+    updateKoiFinsState(this.s, this.paired, this.TL, this.LB, 0);
     this.writePose();
   }
 
-  // ------------------------------------------------------------------ feeding
-
   mouthAt(): Vec3 {
-    return this.spine[0] ?? this.chain[0];
+    return this.s.spine[0] ?? this.s.chain[0];
   }
 
   ahead(): Vec3 {
-    return this.heading();
+    return koiHeading(this.s.yaw, this.s.pitch);
   }
 
   busy(): boolean {
-    return !this.visible || this.state === 'escape';
+    return !this.visible || this.s.state === 'escape';
   }
 
-  // ------------------------------------------------------------------ sensing
-
-  /** Where the GPU should sample the water for us (xyz + unused w), KOI_PROBES points. */
   probePoints(): Float32Array {
-    return buildKoiProbePoints(KOI_PROBES, this.spine, BODY_PROBES, this.heading(), this.scale);
+    return buildKoiProbePoints(KOI_PROBES, this.s.spine, BODY_PROBES, this.ahead(), this.scale);
   }
-
-  // ------------------------------------------------------------------ update
 
   update(dtIn: number, sense: KoiSense | null, env: KoiEnv): void {
-    // (A slow frame in steps of at most 1/30 s: the fish keeps real time.)
     const n = Math.ceil(dtIn * 30 - 1e-6);
-    for (let i = 0; i < n; i++) this.tick(dtIn / n, sense, env);
-  }
-
-  private tick(dt: number, sense: KoiSense | null, env: KoiEnv): void {
-    this.time += dt;
-    if (sense) this.sense = sense;
-    const sn = this.sense;
-    const TL = this.TL;
-    const k = this.scale;
-    const head = this.chain[0];
-
-    // --- what the fish feels -------------------------------------------------------------
-    const reading = summarizeKoiSense(sn, this.spine, BODY_PROBES, env.iso);
-    const { wet, submerged, uSum, sandClear, airAbove, exposed, air } = reading;
-    this.debug = { submerged, airAbove, a6: air(6), a7: air(7), a8: air(8), sandClear };
-
-    // --- behaviour and target direction --------------------------------------------------
-    const h = this.heading();
-    const beh = stepKoiBehavior({
-      dt,
-      state: this.state,
-      timer: this.timer,
-      safeFor: this.safeFor,
-      exposed,
-      airAbove,
-      hasFood: !!this.food,
-      foodPoint: this.food ? this.foodPoint() : null,
-      head,
-      heading: h,
-      target: this.target,
-      burstDir: this.burstDir,
-      centroid: sn ? sn.centroid : [0, 0.5 * (env.sandLevel + env.level), 0],
-      rand: this.rand,
-    });
-    this.timer = beh.timer;
-    this.safeFor = beh.safeFor;
-    if (beh.transition) this.enter(beh.transition, env);
-    if (beh.pickNewTarget) this.target = this.pickTarget(env);
-    let want: Vec3 = beh.want;
-
-    // Keep clear of the glass, the sand and the air: steering, growing smoothly as they near.
-    const avoid = computeKoiAvoidance({
-      head,
-      spine0Y: this.spine[0][1],
-      chain5: this.chain[5],
-      heading: h,
-      speed: this.speed,
-      scale: k,
-      radius: env.radius,
-      feeding: this.state === 'feed',
-      foodPosY: this.food ? this.food.pos[1] : null,
-      sn,
-      reading,
-      probes: sn ? this.probePoints() : new Float32Array(0),
-    });
-    // How pressing the surroundings are: turns quicken as the glass, sand or air close in.
-    const urgency = clamp(len(avoid) / 1.5, 0, 1);
-    want = norm(add(want, avoid));
-
-    // --- steering, banking, speed/drag, and tail beat ------------------------------------
-    const steered = stepKoiSteering({
-      dt,
-      time: this.time,
-      state: this.state,
-      tl: TL,
-      head,
-      heading: h,
-      want,
-      urgency,
-      airAbove,
-      foodPoint: this.food ? this.foodPoint() : null,
-      yaw: this.yaw,
-      yawRate: this.yawRate,
-      pitch: this.pitch,
-      pitchRate: this.pitchRate,
-      roll: this.roll,
-      speed: this.speed,
-      activity: this.activity,
-      freq: this.freq,
-      phase: this.phase,
-      amp: this.amp,
-    });
-    this.yaw = steered.yaw;
-    this.yawRate = steered.yawRate;
-    this.pitch = steered.pitch;
-    this.pitchRate = steered.pitchRate;
-    this.roll = steered.roll;
-    this.speed = steered.speed;
-    this.activity = steered.activity;
-    this.freq = steered.freq;
-    this.phase = steered.phase;
-    this.amp = steered.amp;
-
-    // --- carried by the water (neutral buoyancy); falls when out of it ----------------------
-    // Its inertia (and the water it drags along with it) makes it lag the flow by ~0.9 s, and
-    // it swims against a strong current to hold its place, so a slosh nudges it rather than
-    // throwing it about.
-    this.drift = stepKoiBuoyancy(this.drift, wet, uSum, submerged, env.gravity, TL, dt);
-
-    // --- move: the head swims, the water carries everything, the body follows the head ----
-    // --- never through the glass or into the sand ------------------------------------------
-    const moved = advanceKoiChain(
-      this.chain,
-      this.drift,
-      this.heading(),
-      this.speed,
-      this.seg,
-      dt,
-      env.radius,
-      BODY_PROBES,
-      sn ? sn.sand : null,
-      (s) => this.halfThickness(s),
-    );
-    this.chain = moved.chain;
-    this.drift = moved.drift;
-
-    // Its lips push out and open to suck in food (fast), and close again.
-    this.gape = approach(this.gape, this.gapeWant, dt, this.gapeWant > this.gape ? 0.06 : 0.18);
-
-    this.buildPose(dt);
-    this.updateFins(dt, env);
-    this.writePose();
-  }
-
-  // ------------------------------------------------------------------ behaviour helpers
-
-  private enter(state: State, env: KoiEnv): void {
-    const prev = this.state;
-    this.state = state;
-    const r = this.rand();
-    switch (state) {
-      case 'cruise':
-        this.timer = 4 + 5 * r;
-        if (prev !== 'cruise' || this.rand() < 0.7) this.target = this.pickTarget(env);
-        break;
-      case 'glide': this.timer = 1.2 + 1.8 * r; break;
-      case 'hover': this.timer = 2.5 + 3.5 * r; break;
-      case 'burst': {
-        this.timer = 0.35 + 0.25 * r;
-        this.burstDir = chooseKoiBurstDir(this.yaw, (d) => this.freeDistance(this.chain[0], d, env), this.rand, this.burstDir);
-        break;
-      }
-      case 'escape': this.timer = 99; this.safeFor = 0; break;
-      case 'feed': this.timer = 99; break;
+    for (let i = 0; i < n; i++) {
+      stepKoiTick(
+        this.s, this.paired, this.TL, this.LB, this.scale, this.seg,
+        this.rand, () => this.probePoints(), this.food, this.gapeWant,
+        dtIn / n, sense, env,
+      );
+      this.writePose();
     }
   }
 
-  /** How far the fish could swim from p along d before getting close to the glass, the
-   *  sand or the surface (the resting levels; the probes handle the details). */
-  private freeDistance(p: Vec3, d: Vec3, env: KoiEnv): number {
-    return koiFreeDistance(p, d, env.radius, env.sandLevel, env.level, this.scale);
-  }
-
-  /** A point in the open water to swim towards: ahead-ish, so turns stay gentle arcs. */
-  private pickTarget(env: KoiEnv): Vec3 {
-    return pickKoiTarget({
-      head: this.chain[0] ?? [0, 0, 0],
-      heading: this.heading(),
-      centroid: this.sense?.centroid,
-      radius: env.radius,
-      sandLevel: env.sandLevel,
-      level: env.level,
-      scale: this.scale,
-      rand: this.rand,
-    });
-  }
-
-  /** Where it steers for its food: where the flake will be a moment from now. */
-  private foodPoint(): Vec3 {
-    const f = this.food!;
-    // (One lying on the sand: just above it, where its mouth can come; it sucks it up.)
-    return f.landed ? add(f.pos, [0, 0.05 * this.scale, 0]) : add(f.pos, mul(f.vel, 0.4));
-  }
-
-  private heading(): Vec3 {
-    const c = Math.cos(this.pitch);
-    return [c * Math.cos(this.yaw), Math.sin(this.pitch), c * Math.sin(this.yaw)];
-  }
-
-  /** Rough half thickness of the body at s (0 snout .. 1 tail tip), for collisions. */
-  private halfThickness(s: number): number {
-    return koiHalfThickness(s, this.LB);
-  }
-
-  // ------------------------------------------------------------------ pose
-
-  /** Spine with the swimming wave, the body frame along it, and the fish's up. */
-  private buildPose(dt: number): void {
-    void dt;
-    const next = buildKoiSpine({
-      heading: this.heading(),
-      roll: this.roll,
-      chain: this.chain,
-      seg: this.seg,
-      phase: this.phase,
-      amp: this.amp,
-      freq: this.freq,
-    });
-    this.up = next.up;
-    this.spine = next.spine;
-    this.lateral = next.lateral;
-  }
-
-  private updateFins(dt: number, env: KoiEnv): void {
-    void env;
-    const st = this.state;
-    const TL = this.TL;
-    stepKoiMedianFins(st, dt, this.freq, this.dorsal, this.caudal, this.anal);
-
-    updateKoiPairedFins(this.paired, this.spine, this.up, TL, this.LB, dt, st, this.time, this.speed, this.yawRate, this.activity);
-    const barbels = updateKoiBarbels(this.spine, this.up, TL, this.LB, dt, this.barbelTips);
-    this.barbelBase = barbels.base;
-    this.barbelTips = barbels.tips;
-  }
-
-  private barbelBase: Vec3[] = [];
-  private debug: Record<string, number> = {};
-
   private writePose(): void {
-    const hover = this.state === 'hover' ? 1 : 0;
+    const s = this.s;
     writeKoiPoseRow(
-      this.data,
-      this.spine,
-      this.lateral,
-      this.up,
-      this.TL,
-      this.LB,
-      this.seg,
-      hover,
-      this.dorsal,
-      this.caudal,
-      this.anal,
-      this.gape,
-      this.visible,
-      this.time,
-      this.paired,
-      this.barbelBase,
-      this.barbelTips,
+      this.data, s.spine, s.lateral, s.up, this.TL, this.LB, this.seg,
+      s.state === 'hover' ? 1 : 0, s.dorsal, s.caudal, s.anal, s.gape,
+      this.visible, s.time, this.paired, s.barbelBase, s.barbelTips,
     );
-    this.device.queue.writeTexture({ texture: this.texture }, this.data, { bytesPerRow: KOI_TEX_WIDTH * 16 }, [KOI_TEX_WIDTH, 1]);
+    this.device.queue.writeTexture(
+      { texture: this.texture }, this.data, { bytesPerRow: KOI_TEX_WIDTH * 16 }, [KOI_TEX_WIDTH, 1],
+    );
   }
 
-  /** Debug summary. */
   get status(): string {
-    const d = Object.entries(this.debug).map(([k, v]) => `${k}=${v.toFixed(2)}`).join(' ');
-    const h = this.chain[0];
-    const c = this.sense?.centroid ?? [0, 0, 0];
-    return `${this.state} v=${(this.speed / this.TL).toFixed(2)}TL/s head=(${h.map((x) => x.toFixed(2)).join(',')}) centroid=(${c.map((x) => x.toFixed(2)).join(',')}) ${d}`;
+    const s = this.s;
+    const d = Object.entries(s.debug).map(([k, v]) => `${k}=${v.toFixed(2)}`).join(' ');
+    const h = s.chain[0];
+    const c = s.sense?.centroid ?? [0, 0, 0];
+    return `${s.state} v=${(s.speed / this.TL).toFixed(2)}TL/s head=(${h.map((x) => x.toFixed(2)).join(',')}) centroid=(${c.map((x) => x.toFixed(2)).join(',')}) ${d}`;
   }
 }

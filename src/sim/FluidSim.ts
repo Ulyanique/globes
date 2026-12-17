@@ -5,171 +5,105 @@ import type { GlobeConfig, LightConfig, SimConfig } from '../config';
 import type { KoiSense } from '../fish/Koi';
 import type { KelpForest } from '../kelp/KelpForest';
 import type { Reef } from '../reef/Reef';
+import type { RtScene } from '../rt/RtScene';
 import { Foam } from './Foam';
 import { Splash } from './Splash';
-import { hasRayTracing } from '../rt/rt';
-import { RtScene } from '../rt/RtScene';
-import { encodeContainerBuild, encodeRestartBuffers } from './fluid/container';
-import { createSimBuffers, type StagingSlot } from './fluid/buffers';
-import { readFluidDebugStats } from './fluid/debug';
-import {
-  computeBackRotation,
-  computeSubsteps,
-  redBlackGroups,
-  type Dispatch,
-} from './fluid/dispatch';
-import { createSimKernels, type Kernel } from './fluid/kernels';
-import {
-  PARAMS_SIZE,
-  PARTICLE_FLOATS,
-  PROBES,
-  SURFACE_ISO,
-  writeSimParams,
-  type Rotation,
-  type Vec3,
-} from './fluid/params';
-import { encodeDensityPass } from './fluid/passes';
+import type { StagingSlot } from './fluid/buffers';
+import { computeFluidGridDims } from './fluid/frame';
+import type { Kernel } from './fluid/kernels';
+import { PARAMS_SIZE, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 } from './fluid/params';
 import { GpuProfiler } from './fluid/profiler';
-import { encodeFluidReadback, startFluidReadback } from './fluid/readback';
-import { computeSeedPlan, fillHeight, type SeedDomain, type SeedPlan } from './fluid/seed';
-import { computeFluidGridDims, runFluidSubsteps } from './fluid/frame';
-import { type SubstepContext } from './fluid/substep';
-import { createEmptyShadeTexture, createSimTextures } from './fluid/textures';
+import { fillHeight, type SeedPlan } from './fluid/seed';
+import {
+  debugFluidSimStats,
+  initFluidSim,
+  restartFluidSim,
+  startOverFluidSim,
+  stepFluidSim,
+  type FluidSimState,
+} from './fluid/simRuntime';
+import { createSimTextures } from './fluid/textures';
 
 export { fillHeight, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 };
 
 const IDENTITY: Rotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
-export class FluidSim {
+export class FluidSim implements FluidSimState {
   readonly device: GPUDevice;
   readonly cfg: SimConfig;
-  /** Fluid domain radius (inner glass surface). */
   readonly radius: number;
+  readonly outerRadius: number;
+  readonly light: LightConfig;
   readonly n: number;
   readonly s: number;
   readonly faceCount: number;
   readonly cellCount: number;
-  /** Half the edge of the cubic simulation domain, centred on the globe. */
   readonly halfSize: number;
   readonly h: number;
   readonly renderN: number;
   readonly renderVoxel: number;
-  /** 3D texture, r16float (rgba16float where the device can't write that): r = smoothed water
-   *  density (~1 inside, 0 in air). (The renderer's march leans on its fetches: texels a quarter
-   *  the size drew a shaking globe 10% faster.) */
   readonly densityTexture: GPUTexture;
-  /** Sand bed: rgba16float height field (columns along gravity) over the disc x^2 + z^2 < R^2;
-   *  r = signed thickness above the glass (negative beyond the rim). */
   readonly sandTexture: GPUTexture;
-  /** Sun irradiance on the sand surface (rgb), same map as the sand: the caustics. */
   readonly causticTexture: GPUTexture;
-  /** Light-shaft volume over [-R, R]^3: r = fluence of sunlight in the water (~1 unfocused). */
   readonly lightTexture: GPUTexture;
   readonly lightN: number;
-  /** Motes (fine suspended particles), binned for ray tracing: a (G*(K+1)) x G x G grid of
-   *  rgba32float texels, per cell K mote positions (w: size) then the count. */
   readonly moteTexture: GPUTexture;
   readonly moteN: number;
   readonly moteCount: number;
   static readonly MOTE_K = 4;
-  /** Dev profiling: passes to skip ('frame': shift/probes/motes, 'caustics'). */
-  devSkip: string[] = [];
-  /** The koi's pose (written by Koi.ts), for its shadow; set before init(). */
-  koiPose: GPUTexture | null = null;
-  /** Whether the koi is in the water (its shape is baked each frame only then). */
-  koiVisible = true;
-  /** The koi's shape baked over the box round it, every frame (koi_bake.wgsl): rgba16float,
-   *  x = distance, y = fin, z = nearest spine segment. */
   readonly koiField: GPUTexture;
-  /** The clownfish's poses (written by Clownfish.ts; a row each), set before init(); and their
-   *  shapes baked likewise, every frame while the reef is in (clown_bake.wgsl), stacked along z. */
-  clownPose: GPUTexture | null = null;
   readonly clownField: GPUTexture;
   readonly sandN: number;
   readonly causticN: number;
-  readonly outerRadius: number;
-  readonly light: LightConfig;
-  private readonly sandSampler: GPUSampler;
-  private readonly densitySampler: GPUSampler;
+  readonly sandSampler: GPUSampler;
+  readonly densitySampler: GPUSampler;
+  readonly whitewater: Foam;
+  readonly splash: Splash;
+  readonly gpuTimes: Record<string, number>;
+  readonly profiler: GpuProfiler;
+  readonly plans = new Map<string, SeedPlan>();
+  readonly paramsBuffer: GPUBuffer;
+  readonly paramsData = new ArrayBuffer(PARAMS_SIZE);
+  readonly pf = new Float32Array(this.paramsData);
+  readonly pu = new Uint32Array(this.paramsData);
+  readonly prevRotation = new Float32Array(IDENTITY as ArrayLike<number>);
+  readonly globeRotation = new Float32Array(IDENTITY as ArrayLike<number>);
+  readonly back = new Float32Array(9);
 
+  devSkip: string[] = [];
+  koiPose: GPUTexture | null = null;
+  koiVisible = true;
+  clownPose: GPUTexture | null = null;
   particleCount = 0;
-  /** Largest particle speed seen on the GPU, read back asynchronously (units/s). */
   maxSpeed = 0;
-  /** The water around the koi (probe samples and the water's centre), read back
-   *  asynchronously; null until the first readback arrives. */
   koiSense: KoiSense | null = null;
-  /** Water level at rest (it depends on how much water the globe holds: setFill). */
   restLevel: number;
-  /** Fraction of the sphere (sand included) under the water line at rest. */
   fill: number;
   lastSubsteps = 0;
-  /** The kelp forest (simulated with the water, and built for the renderer, while active);
-   *  set before init(). */
   kelp: KelpForest | null = null;
-  /** The reef's anemone (likewise); set before init(). */
   reef: Reef | null = null;
-  /** Where the device has hardware ray tracing: the scene the renderer traces (where its water
-   *  march may meet the water's surface or the bed), made in init() and rebuilt every frame. */
   rt: RtScene | null = null;
-  /** The glass, whose meniscus (render/meniscus.ts) the scene for the hardware allows for as the
-   *  renderer does; set before init(). */
   glass: GlobeConfig | null = null;
-  /** The water's own motion when the globe is left alone (src/sim/IdleWater.ts): amplitudes of
-   *  a slowly changing body force below the water line (see grid_update.wgsl), or null for
-   *  none. */
   currents: readonly [number, number, number, number] | null = null;
-  /** The reef rock is part of the bed (src/reef/rock.ts): the water, the sand and the light meet
-   *  it. Set before init() or startOver(). */
   rock = false;
-  /** How clear the water is (its absorption times this, for the light on its way down). */
   clarity = 1;
-  /** The water's colour: its absorption of red, green and blue, each against the usual water's
-   *  (catalog.ts waterColour). */
   waterColour: readonly [number, number, number] = [1, 1, 1];
-  /** The sea foam globe's white water (Foam.ts): bubbles and foam where the water churns. */
-  readonly whitewater: Foam;
-  /** Whether the water froths (the sea foam globe): its white water runs, and the water sheds
-   *  it. */
   foaming = false;
-  /** Every globe's splash (Splash.ts): clear bubbles, spray and drops on the glass. */
-  readonly splash: Splash;
-  /** Whether the splash runs, and the water sheds it (dev: ?splash=0, none). */
   splashing = new URLSearchParams(location.search).get('splash') !== '0';
-  /** Dev: GPU time per pass (ms, smoothed), when profiling is on. */
-  readonly gpuTimes: Record<string, number>;
-  private readonly profiler: GpuProfiler;
-  /** Particles the buffers have room for (the most water any globe holds). */
-  private capacity = 0;
-  /** Which set of particle buffers holds the particles now (the sort moves them to the other). */
-  private cur = 0;
-  /** Whether the particles are sorted (sort.wgsl): not when new water is seeded, until its first
-   *  substep has run. */
-  private sorted = false;
-  /** How far the fastest particle may have gone since the particles were last sorted. */
-  private drift = 0;
-  /** Each globe's water as it is seeded (computeSeedPlan), by its fill and bed: worked out once,
-   *  so a globe coming in (startOver) costs the CPU next to nothing. */
-  private readonly plans = new Map<string, SeedPlan>();
 
-  private readonly paramsBuffer: GPUBuffer;
-  private readonly paramsData = new ArrayBuffer(PARAMS_SIZE);
-  private readonly pf = new Float32Array(this.paramsData);
-  private readonly pu = new Uint32Array(this.paramsData);
-  private buffers: Record<string, GPUBuffer> = {};
-  private kernels: Record<string, Kernel> = {};
-  private emptyShadeTex: GPUTexture | null = null;
-  private staging: StagingSlot[] = [];
-  private pendingReadback: StagingSlot | null = null;
-  private prevDt = 0;
-  private frameIndex = 0;
-  private time = 0;
-  /** Seconds of water simulated so far (time can run ahead of it, when frames are long). */
-  private simulated = 0;
-  /** Globe orientation at the previous frame (column-major), to carry the sand round. */
-  private prevRotation = new Float32Array(IDENTITY as ArrayLike<number>);
-  /** And now (the reef rock turns with it). */
-  private readonly globeRotation = new Float32Array(IDENTITY as ArrayLike<number>);
-  private readonly back = new Float32Array(9);
+  capacity = 0;
+  cur = 0;
+  sorted = false;
+  drift = 0;
+  buffers: Record<string, GPUBuffer> = {};
+  kernels: Record<string, Kernel> = {};
+  emptyShadeTex: GPUTexture | null = null;
+  staging: StagingSlot[] = [];
+  pendingReadback: StagingSlot | null = null;
+  prevDt = 0;
+  frameIndex = 0;
+  time = 0;
+  simulated = 0;
 
   constructor(device: GPUDevice, cfg: SimConfig, radius: number, outerRadius: number, light: LightConfig) {
     this.device = device;
@@ -192,7 +126,6 @@ export class FluidSim {
     this.restLevel = -radius + fillHeight(radius, this.fill);
     this.whitewater = new Foam(device, radius, cfg.gravity, this.h, cfg.particlesPerCell);
     this.splash = new Splash(device, radius, cfg.gravity, this.whitewater.share);
-
     this.paramsBuffer = device.createBuffer({
       label: 'sim params',
       size: PARAMS_SIZE,
@@ -227,8 +160,7 @@ export class FluidSim {
     this.device.queue.writeBuffer(this.buffers.probePos, 0, points);
   }
 
-  /** The same for other creatures: points (xyz + pad) from probe `first` on (their samples come
-   *  back in koiSense.probes and .sand at the same places). */
+  /** Same for other creatures: points (xyz + pad) from probe `first` onwards. */
   setProbes(first: number, points: Float32Array): void {
     this.device.queue.writeBuffer(this.buffers.probePos, first * 16, points);
   }
@@ -238,119 +170,18 @@ export class FluidSim {
     return [-this.halfSize, -this.halfSize, -this.halfSize];
   }
 
-  /** maxFill: the most water any globe will hold (setFill), so the buffers have room for it.
-   *  seeds: each globe's water (its fill, and whether the reef's rock is in it), its seeding
-   *  worked out now rather than when the globe comes in. */
   async init(maxFill = this.fill, seeds: { fill: number; rock: boolean }[] = []): Promise<void> {
-    const plan = this.seedPlan(this.fill, this.rock);
-    this.particleCount = plan.count;
-    // (Room for the most water any globe holds, with no rock taking up any of it.)
-    this.capacity = Math.max(this.particleCount, this.seedPlan(Math.max(maxFill, this.fill), false).count);
-    for (const s of seeds) this.seedPlan(s.fill, s.rock);
-    this.createBuffers(plan);
-    if (hasRayTracing(this.device) && this.glass) {
-      this.rt = new RtScene(this.device, this.renderN);
-    }
-
-    this.device.pushErrorScope('validation');
-    this.kernels = await createSimKernels({
-      device: this.device,
-      cfg: this.cfg,
-      light: this.light,
-      glass: this.glass,
-      paramsBuffer: this.paramsBuffer,
-      buffers: this.buffers,
-      densityTexture: this.densityTexture,
-      densitySampler: this.densitySampler,
-      sandTexture: this.sandTexture,
-      sandSampler: this.sandSampler,
-      lightTexture: this.lightTexture,
-      causticTexture: this.causticTexture,
-      moteTexture: this.moteTexture,
-      koiPose: this.koiPose!,
-      koiField: this.koiField,
-      clownPose: this.clownPose,
-      clownField: this.clownField,
-      whitewater: this.whitewater,
-      kelp: this.kelp,
-      reef: this.reef,
-      rt: this.rt,
-      kelpShadeView: () => this.kelpShadeView(),
-    });
-    await this.whitewater.init(this.paramsBuffer, this.buffers.velTmp, this.buffers.velOld, this.buffers.field, this.sandTexture.createView(), this.sandSampler);
-    if (this.glass) this.splash.capillaryLength = this.glass.capillaryLength;
-    await this.splash.init(this.paramsBuffer, this.buffers.velTmp, this.buffers.velOld, this.buffers.field, this.sandTexture.createView(), this.sandSampler, this.whitewater.queue, this.whitewater.ctrl);
-
-    this.writeParams(1 / 120, [0, -this.cfg.gravity, 0], [0, 0, 0], IDENTITY, 1);
-    const enc = this.device.createCommandEncoder({ label: 'sim init' });
-    this.encodeSeed(enc, plan);
-    encodeContainerBuild(enc, this.buffers, this.sandN, this.s, this.n, (p, name, g) => this.run(p, name, g));
-    this.encodeDensity(enc);
-    this.device.queue.submit([enc.finish()]);
-
-    const error = await this.device.popErrorScope();
-    if (error) throw new Error(`Fluid solver setup failed: ${error.message}`);
+    await initFluidSim(this, maxFill, seeds);
   }
 
-  /** Another globe coming in, holding this much water (and with the reef rock or not): the water
-   *  starts over at its line, level and still, over a bed at rest. rotation: the globe's
-   *  orientation as it comes in (the bed is laid in it, and the next step carries it on from
-   *  there, not from the last globe's). */
   startOver(fraction: number, rock = false, rotation: Rotation = this.globeRotation): void {
-    this.fill = fraction;
-    this.rock = rock;
-    this.restLevel = -this.radius + fillHeight(this.radius, fraction);
-    const m = Array.from({ length: 9 }, (_, k) => rotation[k]);
-    this.prevRotation.set(m);
-    this.globeRotation.set(m);
-    this.pf.set([m[0], m[1], m[2], 0, m[3], m[4], m[5], 0, m[6], m[7], m[8], 0], 80);
-    this.restart();
+    startOverFluidSim(this, fraction, rock, rotation);
   }
 
-  /** The water level and still again over a bed at rest, its motes spread through it. The bed
-   *  and the water's surface (the density field) are rebuilt from them at once: the next
-   *  pressure solve takes its free surface from the field, and the last water's, mid-slosh,
-   *  would fling the new water about. */
   restart(): void {
-    const plan = this.seedPlan(this.fill, this.rock);
-    this.particleCount = Math.min(plan.count, this.capacity);
-    const q = this.device.queue;
-    const b = this.buffers;
-    this.cur = 0;
-    this.sorted = false;
-    this.drift = 0;
-    q.writeBuffer(b.sandT, 0, plan.sand);
-    q.writeBuffer(b.motes, 0, plan.motes);
-    // (The kernels below see the new count and the rock; the next step writes the rest.)
-    this.pu[3] = this.particleCount;
-    this.pf[76] = this.rock ? 1 : 0;
-    this.pf[78] = this.rock ? 1 : 0;
-    q.writeBuffer(this.paramsBuffer, 0, this.paramsData);
-    const enc = this.device.createCommandEncoder({ label: 'sim restart' });
-    this.encodeSeed(enc, plan);
-    encodeRestartBuffers(
-      enc,
-      b,
-      this.sandN,
-      this.s,
-      this.n,
-      () => {
-        this.whitewater.clear(enc);
-        this.splash.clear(enc);
-      },
-      () => this.encodeDensity(enc),
-      (p, name, g) => this.run(p, name, g),
-    );
-    q.submit([enc.finish()]);
-    this.prevDt = 0;
-    this.maxSpeed = 0;
+    restartFluidSim(this);
   }
 
-  /**
-   * Lets freshly seeded water come to rest before the first frame: the lattice start
-   * otherwise sends a few faint ripples and stray droplets across the surface. (Once, after
-   * init: main.ts builds the renderer's pipelines meanwhile.)
-   */
   async settle(seconds = 2.5): Promise<void> {
     const dt = 1 / 60;
     const still: Vec3 = [0, 0, 0];
@@ -362,279 +193,15 @@ export class FluidSim {
     this.maxSpeed = 0;
   }
 
-  /**
-   * Advances the water by one frame.
-   * @param bodyAccel gravity minus the container's acceleration, world units/s^2
-   * @param omega container angular velocity, rad/s
-   * @param rotation the globe's orientation (column-major 3x3); the sand turns with it
-   * @param extraDamping additional damping rate, 1/s (used while settling at start-up)
-   */
   step(frameDt: number, bodyAccel: Vec3, omega: Vec3, rotation: Rotation, extraDamping = 0): void {
-    // (All of the frame, however long: the water keeps real time, and a slow frame takes more or
-    // longer substeps.)
-    const dt = frameDt;
-    if (!(dt > 0)) return;
-    const cfg = this.cfg;
-
-    // Substeps: as many as the max substep length and a CFL estimate (built from the last
-    // measured speed plus what the body force can add this frame) ask, but no shorter than
-    // minSubstepDt, and never more than maxSubsteps: a slow frame takes longer substeps, not more
-    // of them (more would make the next frame slower still). (Rounded down: to the nearest, a frame
-    // a little over two substeps' worth took three shorter ones, and the next frame, slower, three
-    // again: mid-shake, two frames in three.)
-    const { steps, sdt, speed } = computeSubsteps(dt, this.maxSpeed, bodyAccel, cfg);
-    this.lastSubsteps = steps;
-    this.frameIndex = (this.frameIndex + 1) % 16777216;
-    this.time = (this.time + frameDt) % 10000;
-    this.simulated += dt;
-
-    // Rotation carrying this frame's positions back to the previous frame's: R_prev * R_now^T.
-    computeBackRotation(this.prevRotation, rotation, this.back);
-    this.prevRotation.set(Array.from({ length: 9 }, (_, k) => rotation[k]));
-    this.globeRotation.set(Array.from({ length: 9 }, (_, k) => rotation[k]));
-
-    const kelp = this.kelp?.active ? this.kelp : null;
-    if (kelp) kelp.update(frameDt, rotation);
-    const reef = this.reef?.active ? this.reef : null;
-
-    const next = runFluidSubsteps({
-      device: this.device,
-      buffers: this.buffers,
-      back: this.back,
-      steps,
-      sdt,
-      dt,
-      speed,
-      prevDt: this.prevDt,
-      cur: this.cur,
-      sorted: this.sorted,
-      drift: this.drift,
-      sandSubsteps: cfg.sandSubsteps,
-      pressureIterations: cfg.pressureIterations,
-      particleShift: cfg.particleShift,
-      time: this.time,
-      frameIndex: this.frameIndex,
-      koiVisible: this.koiVisible,
-      hasClownPose: !!this.clownPose,
-      foaming: this.foaming,
-      splashing: this.splashing,
-      devSkip: this.devSkip,
-      whitewater: this.whitewater,
-      splash: this.splash,
-      kelp,
-      reef,
-      rt: this.rt,
-      writeParams: (warmScale, left) =>
-        this.writeParams(sdt, bodyAccel, omega, this.back, warmScale, extraDamping, dt, left),
-      context: () => this.substepContext(),
-      encodeReadback: (enc) => this.encodeReadback(enc),
-    });
-    this.prevDt = next.prevDt;
-    this.cur = next.cur;
-    this.sorted = next.sorted;
-    this.drift = next.drift;
-
-    this.startReadback();
-    this.profiler.startReadback();
+    stepFluidSim(this, frameDt, bodyAccel, omega, rotation, extraDamping);
   }
 
-  /** Dev: time every compute pass on the GPU (timestamp queries); 'fine', each stage of the
-   *  solver's substeps too. */
   setProfiling(on: boolean | 'fine'): void {
     this.profiler.setProfiling(on);
   }
 
-  /** Dev diagnostics: reads solver state back and summarises density and divergence. */
   async debugStats(): Promise<Record<string, number | string>> {
-    return readFluidDebugStats({
-      device: this.device,
-      buffers: this.buffers,
-      cur: this.cur,
-      n: this.n,
-      s: this.s,
-      faceCount: this.faceCount,
-      cellCount: this.cellCount,
-      particleCount: this.particleCount,
-      radius: this.radius,
-      h: this.h,
-      lastSubsteps: this.lastSubsteps,
-      maxSpeed: this.maxSpeed,
-    });
-  }
-
-  // ---------------------------------------------------------------- setup
-
-  private seedDomain(): SeedDomain {
-    return {
-      cfg: this.cfg,
-      n: this.n,
-      h: this.h,
-      radius: this.radius,
-      halfSize: this.halfSize,
-      sandN: this.sandN,
-      moteCount: this.moteCount,
-    };
-  }
-
-  private seedPlan(fill: number, rock: boolean): SeedPlan {
-    const key = `${fill}|${rock}`;
-    const known = this.plans.get(key);
-    if (known) return known;
-    const plan = computeSeedPlan(this.seedDomain(), fill, rock);
-    this.plans.set(key, plan);
-    return plan;
-  }
-
-  /** New water put in place (init, restart): the plan's columns, then seed.wgsl over them. */
-  private encodeSeed(enc: GPUCommandEncoder, plan: SeedPlan): void {
-    this.device.queue.writeBuffer(this.buffers.seedColumns, 0, plan.columns);
-    const pass = enc.beginComputePass({ label: 'seed water' });
-    this.run(pass, 'seedWater', [Math.ceil(plan.columns.length / 2 / 64), 1, 1]);
-    pass.end();
-  }
-
-  private createBuffers(plan: SeedPlan): void {
-    const created = createSimBuffers(
-      this.device,
-      {
-        capacity: this.capacity,
-        n: this.n,
-        faceCount: this.faceCount,
-        cellCount: this.cellCount,
-        renderN: this.renderN,
-        sandN: this.sandN,
-        causticN: this.causticN,
-        lightN: this.lightN,
-        moteN: this.moteN,
-        moteCount: this.moteCount,
-        affineStrength: this.cfg.affineStrength,
-        particlesPerCell: this.cfg.particlesPerCell,
-        pressureTiles: redBlackGroups(this.n).reduce((a, b) => a * b, 1),
-      },
-      plan,
-    );
-    this.buffers = created.buffers;
-    this.staging = created.staging;
-  }
-
-  /** What the photon tracer reads for the kelp's shadow (a 1-voxel stand-in without a forest). */
-  private kelpShadeView(): GPUTextureView {
-    if (this.kelp) return this.kelp.shadeTexture.createView();
-    this.emptyShadeTex ??= createEmptyShadeTexture(this.device);
-    return this.emptyShadeTex.createView();
-  }
-
-  // ---------------------------------------------------------------- per frame
-
-  private writeParams(
-    dt: number,
-    accel: Vec3,
-    omega: Vec3,
-    rotation: Rotation,
-    warmScale: number,
-    extraDamping = 0,
-    frameDt = dt,
-    /** The frame's time left after this substep (s). */
-    left = 0,
-  ): void {
-    const ww = this.whitewater;
-    const sp = this.splash;
-    writeSimParams(
-      this.pf,
-      this.pu,
-      {
-        cfg: this.cfg,
-        light: this.light,
-        n: this.n,
-        s: this.s,
-        faceCount: this.faceCount,
-        particleCount: this.particleCount,
-        origin: this.origin,
-        h: this.h,
-        radius: this.radius,
-        outerRadius: this.outerRadius,
-        renderN: this.renderN,
-        renderVoxel: this.renderVoxel,
-        sandN: this.sandN,
-        causticN: this.causticN,
-        lightN: this.lightN,
-        moteN: this.moteN,
-        frameIndex: this.frameIndex,
-        time: this.time,
-        restLevel: this.restLevel,
-        currents: this.currents,
-        creaturesActive: !!(this.kelp?.active || this.reef?.active),
-        rock: this.rock,
-        clarity: this.clarity,
-        waterColour: this.waterColour,
-        globeRotation: this.globeRotation,
-        foaming: this.foaming,
-        foamRate: ww.foamRate,
-        bubbleRate: ww.bubbleRate,
-        foamM: ww.m,
-        splashing: this.splashing,
-        splashBubbleRate: sp.bubbleRate,
-        splashSprayRate: sp.sprayRate,
-      },
-      dt,
-      accel,
-      omega,
-      rotation,
-      warmScale,
-      extraDamping,
-      frameDt,
-      left,
-    );
-    this.device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
-  }
-
-  private substepContext(): SubstepContext {
-    return {
-      buffers: this.buffers,
-      profiler: this.profiler,
-      cur: this.cur,
-      sorted: this.sorted,
-      n: this.n,
-      s: this.s,
-      renderN: this.renderN,
-      renderScale: this.cfg.renderScale,
-      sandN: this.sandN,
-      moteN: this.moteN,
-      moteCount: this.moteCount,
-      h: this.h,
-      particleCount: this.particleCount,
-      causticRays: this.light.causticRays,
-      causticN: this.causticN,
-      lightN: this.lightN,
-      run: (pass, name, groups, set) => this.run(pass, name, groups, set),
-    };
-  }
-
-  /** texture: into the 3D texture too (a frame's last substep, and new water). */
-  private encodeDensity(enc: GPUCommandEncoder, texture = true): void {
-    encodeDensityPass(this.substepContext(), enc, texture);
-  }
-
-  private encodeReadback(enc: GPUCommandEncoder): void {
-    const slot = encodeFluidReadback(enc, this.staging, this.buffers, this.rt ? this.rt.regions.counts : null, this.simulated);
-    if (slot) this.pendingReadback = slot;
-  }
-
-  private startReadback(): void {
-    const slot = this.pendingReadback;
-    if (!slot) return;
-    this.pendingReadback = null;
-    startFluidReadback(slot, ({ maxSpeed, sense, rtCount }) => {
-      this.maxSpeed = maxSpeed;
-      this.koiSense = sense;
-      this.rt?.observe(rtCount);
-    });
-  }
-
-  private run(pass: GPUComputePassEncoder, name: string, groups: Dispatch, set = 0): void {
-    const k = this.kernels[name];
-    pass.setPipeline(k.pipeline);
-    pass.setBindGroup(0, k.bindGroups[set]);
-    pass.dispatchWorkgroups(groups[0], groups[1], groups[2]);
+    return debugFluidSimStats(this);
   }
 }

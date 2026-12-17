@@ -1,121 +1,72 @@
-// The reef's pair of clownfish, living in the anemone: behaviour, locomotion and fins on the
-// CPU; their poses go to the GPU every frame (one row each of a shared texture, laid out like the
-// koi's; see clownWGSL.ts for the shape).
-//
-// Clownfish never stray far from their anemone. Most of the time each is nestled in among the
-// tentacles with its head poking out, hovering on its rowing pectoral fins, looking about,
-// now and then sinking back in or shifting to another spot. Every so often one comes out for a
-// short swim round the anemone (the other sometimes following), wriggling as clownfish do (a
-// quick tail beat, rowing fins), then darts back in and settles, head out again. Anything
-// startling (the globe picked up or moved, the water rushing) sends them straight back in,
-// deeper, until things are calm again.
-//
-// Their places are kept in the anemone's (the globe's) frame, so they hold on with it when the
-// globe is tipped. The tentacles part round them: their bodies go to the anemone's simulation
-// (body()).
+// The reef's pair of clownfish: thin facade over clownTick, clownSteer, clownSpots, clownPack, and clownMotion.
 
 import { CLOWN_SHAPE } from './clownWGSL';
 import type { Feeder, FoodAim } from './FishFood';
-
 import { mulberry32 } from '../math/random';
-import { add, approach, clamp, len, mul, norm as normVec, smooth01, type Vec3 } from '../math/vec3';
+import { len } from '../math/vec3';
 import { Crown } from './clownShape';
-import { buildClownSpine, straightenClownBody, updateClownEyes } from './clownMotion';
-import { createClownPairedFins, updateClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
-import { aroundCrown, buildClownProbePoints, globeToSim, pickClownSpot, planClownSwim, summarizeClownWater } from './clownSpots';
-import { stepClownBehavior, steerClownMotion, type ClownState } from './clownSteer';
+import { createClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
+import { buildClownProbePoints, pickClownSpot } from './clownSpots';
+import {
+  buildClownPoseState,
+  clownSpotFacing,
+  clownSpotHead,
+  enterClownState,
+  stepClownTick,
+  straightenClownState,
+} from './clownTick';
+import { CLOWN_IDENTITY, CLOWN_PROBES, type ClownSimState, type ReefFishEnv, type Vec3 } from './clownTypes';
 
-export { Crown, type Vec3 };
-
-/** What the fish need to know of the world each frame. */
-export interface ReefFishEnv {
-  /** The globe's orientation (column-major 3x3, globe frame to sim frame). */
-  rotation: ArrayLike<number>;
-  /** Effective gravity in the sim frame (gravity minus the globe's acceleration). */
-  gravity: readonly [number, number, number];
-  /** The water's density at the surface level (probes in the water read above it). */
-  iso: number;
-  /** The globe is being handled (held, or moved along the stage): startling. */
-  handled: boolean;
-  /** The water flowing round the crown (sim frame), or null. */
-  flow: readonly number[] | null;
-}
-
-/** Probes of the water per fish (they follow the koi's 16 in FluidSim's list). */
-export const CLOWN_PROBES = 16;
-
-type State = ClownState;
-
-const norm = (a: Vec3, fallback: Vec3 = [1, 0, 0]): Vec3 => normVec(a, fallback);
-
-type PairedFin = ClownPairedFin;
+export { CLOWN_PROBES, Crown, type ReefFishEnv, type Vec3 };
 
 export class Clownfish implements Feeder {
-  /** Total length and body length (snout to tail base). */
   readonly TL: number;
   readonly LB: number;
   readonly row: number;
-  private readonly rand: () => number;
-  private readonly crown: Crown;
-
-  /** The head (sim frame), its velocity, and which way the fish faces. */
-  private head: Vec3;
-  private vel: Vec3 = [0, 0, 0];
-  private facing: Vec3 = [0, 0, 1];
-  private turnRate = 0;
-  private up: Vec3 = [0, 1, 0];
-  private roll = 0;
-
-  private state: State = 'peek';
-  private timer = 0;
-  /** Where it is headed (globe frame), and its way out and round on a swim. */
-  private spot = { rho: 0.15, theta: Math.PI / 2, yaw: 0, pitch: 0.5 };
-  private path: Vec3[] = [];
-  /** Seconds calm (not startled), for coming back out after hiding. */
-  private calmFor = 0;
-  private time = 0;
-  /** The swimming wave and fins. */
-  private phase = 0;
-  private freq = 2;
-  private amp = 0;
-  private finPhase = 0;
-  private look = 0;
-  private lookTarget = 0;
-  /** How far it has sunk back into the crown for a moment (and whether it is sinking). */
-  private dip = 0;
-  private dipping = false;
-  /** Its eyes: which way they look (rad: forward of straight out to the side, and up), where they
-   *  are darting to, and how long they hold still before the next dart. */
-  private eye = [0, 0];
-  private eyeTo = [0, 0];
-  private eyeHold = 0.5;
-  /** Its breathing (the mouth and gill covers): the cycle, and how far the mouth is open (0..1). */
-  private breath = 0;
-  private mouth = 0;
-  private spine: Vec3[] = [];
-  private lateral: number[] = [];
-  /** The body behind the head as it lies in the water (before the swimming wave): its nodes, and
-   *  each segment's direction (tailwards) and spin. It has weight: it trails along where the head
-   *  has been and swings round after it, so a turn runs down it as a curve (an S at a quick one). */
-  private trail: Vec3[] = [];
-  private bodyDir: Vec3[] = [];
-  private bodySpin: Vec3[] = [];
-  /** How far the head has swung out from where the fish is (it turns about its middle, not its
-   *  snout), easing back. */
-  private swing: Vec3 = [0, 0, 0];
-  /** Where the head was when the body was last laid out. */
-  private lastHead: Vec3 = [0, 0, 0];
-  private readonly paired: PairedFin[];
-  /** Food it is after (set by FishFood each frame), how wide to open its mouth for it, and how
-   *  far from its mouth it sucks a flake in; how open its mouth is for feeding. */
+  readonly reach: number;
   food: FoodAim | null = null;
   gapeWant = 0;
-  readonly reach: number;
-  private gape = 0;
-  /** The other fish (to keep clear of, and to follow out sometimes). */
   partner: Clownfish | null = null;
-  /** Wants to come out after the partner (seconds until it goes), or -1. */
-  private followIn = -1;
+
+  private readonly rand: () => number;
+  private readonly crown: Crown;
+  private readonly paired: ClownPairedFin[];
+  private readonly s: ClownSimState = {
+    head: [0, 0, 0],
+    vel: [0, 0, 0],
+    facing: [0, 0, 1],
+    turnRate: 0,
+    up: [0, 1, 0],
+    roll: 0,
+    state: 'peek',
+    timer: 0,
+    spot: { rho: 0.15, theta: Math.PI / 2, yaw: 0, pitch: 0.5 },
+    path: [],
+    calmFor: 0,
+    time: 0,
+    phase: 0,
+    freq: 2,
+    amp: 0,
+    finPhase: 0,
+    look: 0,
+    lookTarget: 0,
+    dip: 0,
+    dipping: false,
+    eye: [0, 0],
+    eyeTo: [0, 0],
+    eyeHold: 0.5,
+    breath: 0,
+    mouth: 0,
+    spine: [],
+    lateral: [],
+    trail: [],
+    bodyDir: [],
+    bodySpin: [],
+    swing: [0, 0, 0],
+    lastHead: [0, 0, 0],
+    gape: 0,
+    followIn: -1,
+  };
 
   constructor(row: number, length: number, seed: number, crown: Crown) {
     this.row = row;
@@ -125,297 +76,59 @@ export class Clownfish implements Feeder {
     this.rand = mulberry32(seed);
     this.crown = crown;
     this.paired = createClownPairedFins(this.rand);
-    this.pickSpot(true);
-    this.head = this.spotHead(IDENTITY);
-    this.facing = this.spotFacing(IDENTITY);
-    this.enter('peek');
-    this.straighten();
-    this.buildPose(0);
+    this.reset();
   }
 
-  /** Back in its anemone (a new globe coming in). */
   reset(): void {
-    this.pickSpot(true);
-    this.head = this.spotHead(IDENTITY);
-    this.facing = this.spotFacing(IDENTITY);
-    this.vel = [0, 0, 0];
-    this.turnRate = 0;
-    this.enter('peek');
-    this.straighten();
-    this.buildPose(0);
+    this.s.spot = pickClownSpot(this.s.spot, this.partner?.s.spot, true, false, this.rand);
+    this.s.head = clownSpotHead(this.s, this.crown, CLOWN_IDENTITY);
+    this.s.facing = clownSpotFacing(this.s, CLOWN_IDENTITY);
+    this.s.vel = [0, 0, 0];
+    this.s.turnRate = 0;
+    enterClownState(this.s, 'peek', this.crown, this.partner?.s.spot, this.partner?.s ?? null, this.rand);
+    straightenClownState(this.s, this.TL);
+    buildClownPoseState(this.s, this.TL, 0);
   }
-
-  // ------------------------------------------------------------------ feeding
 
   mouthAt(): Vec3 {
-    return this.spine[0] ?? this.head;
+    return this.s.spine[0] ?? this.s.head;
   }
 
   ahead(): Vec3 {
-    return this.facing;
+    return this.s.facing;
   }
 
   busy(): boolean {
-    return this.state === 'hide';
+    return this.s.state === 'hide';
   }
 
-  /** Where it heads for its food: the flake a moment from now; one that has settled, from a
-   *  little above (it noses down to it). */
-  private foodPoint(): Vec3 {
-    const f = this.food!;
-    const at = add(f.pos, mul(f.vel, 0.3));
-    if (!f.landed) return at;
-    const across = Math.hypot(at[0] - this.head[0], at[2] - this.head[2]);
-    return add(at, [0, 0.35 * this.LB * smooth01(across / (1.2 * this.LB)), 0]);
-  }
-
-  // ------------------------------------------------------------------ places
-
-  /** A globe-frame point to the sim frame. */
-  private static toSim(m: ArrayLike<number>, g: Vec3): Vec3 {
-    return globeToSim(m, g);
-  }
-
-  /** A point round the anemone (its frame: distance from the axis, angle, height above the foot). */
-  private around(rho: number, theta: number, h: number): Vec3 {
-    return aroundCrown(this.crown, rho, theta, h);
-  }
-
-  /** A new spot to nestle in: mostly on the side of the crown facing the room (where it can be
-   *  seen), sometimes anywhere; never on the partner's. near: close to the last. */
-  private pickSpot(anywhere: boolean, near = false): void {
-    this.spot = pickClownSpot(this.spot, this.partner?.spot, anywhere, near, this.rand);
-  }
-
-  /** Where its head pokes out of the crown at its spot (sim frame); deeper when hiding. */
-  private spotHead(m: ArrayLike<number>, deeper = 0): Vec3 {
-    const { rho, theta } = this.spot;
-    return Clownfish.toSim(m, this.around(rho, theta, this.crown.height(rho) + PEEK - deeper - this.dip));
-  }
-
-  /** Which way it faces at its spot: out of the crown and up a little (sim frame). */
-  private spotFacing(m: ArrayLike<number>): Vec3 {
-    const { theta, yaw, pitch } = this.spot;
-    const a = theta + yaw + this.look;
-    const c = Math.cos(pitch);
-    return norm(Clownfish.toSim(m, [c * Math.cos(a), Math.sin(pitch), c * Math.sin(a)]));
-  }
-
-  /** A swim out and round the anemone: a few points (globe frame) on a loop, mostly in front. */
-  private planSwim(): void {
-    this.path = planClownSwim(this.crown, this.spot.theta, this.rand);
-  }
-
-  // ------------------------------------------------------------------ behaviour
-
-  /** keepSpot: going back to the spot it had (after feeding), not a new one. */
-  private enter(state: State, keepSpot = false): void {
-    this.state = state;
-    const r = this.rand();
-    switch (state) {
-      case 'peek':
-        this.timer = 6 + 10 * r;
-        break;
-      case 'shift':
-        this.pickSpot(false, true);
-        this.timer = 4;
-        break;
-      case 'venture':
-        this.planSwim();
-        this.timer = 12;
-        // The other comes along now and then.
-        if (this.partner && this.partner.state === 'peek' && this.rand() < 0.45) this.partner.followIn = 0.4 + 0.8 * this.rand();
-        break;
-      case 'return':
-        if (!keepSpot) this.pickSpot(false);
-        this.timer = 6;
-        break;
-      case 'hide':
-        this.timer = 0;
-        this.calmFor = 0;
-        break;
-      case 'feed':
-        this.timer = 99;
-        this.followIn = -1;
-        break;
-    }
-  }
-
-  /** Probe points (sim frame, CLOWN_PROBES): its body, above its head and back, ahead. */
   probePoints(): Float32Array {
-    return buildClownProbePoints(CLOWN_PROBES, this.spine, this.facing, this.up, this.LB);
+    return buildClownProbePoints(CLOWN_PROBES, this.s.spine, this.s.facing, this.s.up, this.LB);
   }
 
-  /**
-   * One frame. probes: the samples at this fish's probes (xyzw: velocity, density), or null.
-   */
   update(dtIn: number, probes: Float32Array | null, env: ReefFishEnv): void {
-    // (A slow frame in steps of at most 1/30 s: the fish keeps real time.)
     const n = Math.ceil(dtIn * 30 - 1e-6);
-    for (let i = 0; i < n; i++) this.tick(dtIn / n, probes, env);
-  }
-
-  private tick(dt: number, probes: Float32Array | null, env: ReefFishEnv): void {
-    this.time += dt;
-    const m = env.rotation;
-    const TL = this.TL;
-
-    // --- what it feels: the water (carrying it when out), the air, a fright --------------------
-    const { water, airAbove, startled } = summarizeClownWater(probes, env.iso, env.flow, env.handled, RUSH);
-
-    // --- what it does next, where it wants to be, and how fast ----------------------------------
-    const spotHead = this.spotHead(m);
-    const hideSpotHead = this.spotHead(m, 0.035);
-    const pathNext = this.path.length > 0 ? Clownfish.toSim(m, this.path[0]) : null;
-    const beh = stepClownBehavior({
-      dt,
-      time: this.time,
-      row: this.row,
-      tl: TL,
-      state: this.state,
-      timer: this.timer,
-      calmFor: this.calmFor,
-      followIn: this.followIn,
-      startled,
-      hasFood: !!this.food,
-      foodPoint: this.food ? this.foodPoint() : null,
-      head: this.head,
-      spotHead,
-      hideSpotHead,
-      pathNext,
-      fallbackAround: Clownfish.toSim(m, this.around(0.3, this.spot.theta, 0.3)),
-      look: this.look,
-      lookTarget: this.lookTarget,
-      dip: this.dip,
-      dipping: this.dipping,
-      rand: this.rand,
-    });
-    this.timer = beh.timer;
-    this.calmFor = beh.calmFor;
-    this.followIn = beh.followIn;
-    this.look = beh.look;
-    this.lookTarget = beh.lookTarget;
-    this.dip = beh.dip;
-    this.dipping = beh.dipping;
-    if (beh.transition) this.enter(beh.transition.state, beh.transition.keepSpot);
-    if (beh.shiftPath) {
-      this.path.shift();
-      if (this.path.length === 0) this.enter('return');
+    const partner = this.partner ? { s: this.partner.s, tl: this.partner.TL } : null;
+    for (let i = 0; i < n; i++) {
+      stepClownTick(
+        this.s, this.paired, this.row, this.TL, this.LB, this.crown, partner,
+        this.rand, this.food, this.gapeWant, dtIn / n, probes, env,
+      );
     }
-    const { nestled, want, speed, accel } = beh;
-    const steered = steerClownMotion({
-      dt,
-      state: this.state,
-      nestled,
-      tl: TL,
-      head: this.head,
-      vel: this.vel,
-      facing: this.facing,
-      up: this.up,
-      swing: this.swing,
-      turnRate: this.turnRate,
-      roll: this.roll,
-      want,
-      spotFacing: this.spotFacing(m),
-      speed,
-      accel,
-      water,
-      airAbove,
-      partner: this.partner ? { head: this.partner.head, tl: this.partner.TL } : null,
-      foodPos: this.food ? this.food.pos : null,
-    });
-    this.head = steered.head;
-    this.vel = steered.vel;
-    this.facing = steered.facing;
-    this.up = steered.up;
-    this.swing = steered.swing;
-    this.turnRate = steered.turnRate;
-    this.roll = steered.roll;
-    const sp = steered.speed;
-
-    // --- the swimming: a quick, wriggling tail beat; rowing pectorals ----------------------------
-    const effort = clamp(sp / (1.5 * TL), 0, 1.6);
-    const hover = 1 - clamp(sp / (0.6 * TL), 0, 1);
-    this.freq = approach(this.freq, 1.6 + 3.2 * effort + (this.state === 'return' ? 1.5 : 0), dt, 0.15);
-    this.phase += 2 * Math.PI * this.freq * dt;
-    this.amp = approach(this.amp, TL * (0.012 + 0.06 * Math.min(effort, 1.2)), dt, 0.15);
-    this.finPhase += 2 * Math.PI * (2.6 + 1.2 * hover) * dt;
-    this.buildPose(dt);
-    this.updateFins(dt, hover, effort);
-    this.updateEyes(dt);
-    // Breathing: the mouth opens a little and closes again, faster when it has been swimming hard.
-    this.breath += 2 * Math.PI * (0.8 + 0.7 * Math.min(effort, 1)) * dt;
-    // (Wide open to suck in food.)
-    this.gape = approach(this.gape, this.gapeWant, dt, this.gapeWant > this.gape ? 0.05 : 0.15);
-    this.mouth = Math.max(Math.max(Math.sin(this.breath), 0) ** 1.5, this.gape);
   }
 
-  /** Its eyes dart: a quick jump (a few hundredths of a second), then a still look. Hovering, it
-   *  looks about with them, now ahead, now up, now back past its flank; swimming, mostly ahead. */
-  private updateEyes(dt: number): void {
-    const next = updateClownEyes(this.eye, this.eyeTo, this.eyeHold, this.state === 'peek' || this.state === 'hide', dt, this.rand);
-    this.eyeTo = next.eyeTo;
-    this.eyeHold = next.eyeHold;
-  }
-
-  // ------------------------------------------------------------------ pose
-
-  /** The body laid out straight behind the head, still. */
-  private straighten(): void {
-    this.swing = [0, 0, 0];
-    this.lastHead = this.head;
-    const body = straightenClownBody(this.head, this.facing, this.TL);
-    this.trail = body.trail;
-    this.bodyDir = body.bodyDir;
-    this.bodySpin = body.bodySpin;
-  }
-
-  /** The spine from the head back: the rigid head, the body trailing and swinging round after it,
-   *  and the swimming wave on top. */
-  private buildPose(dt: number): void {
-    const next = buildClownSpine({
-      dt,
-      head: this.head,
-      swing: this.swing,
-      lastHead: this.lastHead,
-      facing: this.facing,
-      up: this.up,
-      tl: this.TL,
-      phase: this.phase,
-      amp: this.amp,
-      freq: this.freq,
-      trail: this.trail,
-      bodyDir: this.bodyDir,
-      bodySpin: this.bodySpin,
-    });
-    this.spine = next.spine;
-    this.lateral = next.lateral;
-    this.lastHead = next.lastHead;
-  }
-
-  private updateFins(dt: number, hover: number, effort: number): void {
-    updateClownPairedFins(this.paired, this.spine, this.up, this.TL, this.LB, this.finPhase, dt, hover, effort);
-  }
-
-  /** Writes its pose into its row of the shared pose data (KOI_TEX_WIDTH texels). */
   writePose(d: Float32Array): void {
-    const hover = this.state === 'peek' || this.state === 'hide' ? 1 : 0;
-    writeClownPoseRow(d, this.row, this.spine, this.lateral, this.up, this.TL, this.LB, hover, this.finPhase, this.mouth, this.eye, this.time, this.paired);
+    const s = this.s;
+    const hover = s.state === 'peek' || s.state === 'hide' ? 1 : 0;
+    writeClownPoseRow(d, this.row, s.spine, s.lateral, s.up, this.TL, this.LB, hover, s.finPhase, s.mouth, s.eye, s.time, this.paired);
   }
 
-  /** Its body as the tentacles feel it (FISH_TEXELS vec4s at offset o, see reefShared.ts). */
   body(out: Float32Array, o: number): void {
-    writeClownBody(out, o, this.spine, this.up, this.TL, this.LB);
+    writeClownBody(out, o, this.s.spine, this.s.up, this.TL, this.LB);
   }
 
-  /** Debug: what it is doing. */
   get status(): string {
-    return `${this.state} t=${this.timer.toFixed(1)} head=(${this.head.map((x) => x.toFixed(3)).join(',')}) v=${(len(this.vel) / this.TL).toFixed(2)}TL/s spot=(${this.spot.rho.toFixed(2)},${this.spot.theta.toFixed(2)})`;
+    const s = this.s;
+    return `${s.state} t=${s.timer.toFixed(1)} head=(${s.head.map((x) => x.toFixed(3)).join(',')}) v=${(len(s.vel) / this.TL).toFixed(2)}TL/s spot=(${s.spot.rho.toFixed(2)},${s.spot.theta.toFixed(2)})`;
   }
 }
-
-const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-/** Water rushing past the crown faster than this (units/s) sends them in. */
-const RUSH = 0.22;
-/** How far a peeking fish's snout stands out of the crown (its head and eye clear of the tips). */
-const PEEK = 0.03;
