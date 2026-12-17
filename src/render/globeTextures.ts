@@ -9,10 +9,29 @@ import type { Reef } from '../reef/Reef';
 import { FluidSim } from '../sim/FluidSim';
 import { AERATION_N, FOAM_MAP_N } from '../sim/Foam';
 
+interface ExternalTextureMeta {
+  image: { width: number; height: number; depth?: number };
+  is3DTexture?: boolean;
+  wrapR?: THREE.Wrapping;
+}
+
+function createExternalTexture(
+  gpuTexture: GPUTexture,
+  image: ExternalTextureMeta['image'],
+  opts?: { is3D?: boolean; wrapR?: THREE.Wrapping },
+): THREE.ExternalTexture {
+  const tex = new THREE.ExternalTexture(gpuTexture);
+  // three's ExternalTexture extends Texture<null>; annotate runtime metadata expected by TSL.
+  const meta = tex as unknown as ExternalTextureMeta;
+  if (opts?.is3D) meta.is3DTexture = true;
+  meta.image = image;
+  if (opts?.wrapR !== undefined) meta.wrapR = opts.wrapR;
+  return tex;
+}
+
 /** Wraps one of the solver's 2D maps (sand thickness, caustics) for linear sampling in TSL. */
 export function wrapLinear2D(gpuTexture: GPUTexture, width: number, height = width): THREE.Texture {
-  const tex = new THREE.ExternalTexture(gpuTexture);
-  (tex as unknown as { image: object }).image = { width, height };
+  const tex = createExternalTexture(gpuTexture, { width, height });
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -23,23 +42,22 @@ export function wrapLinear2D(gpuTexture: GPUTexture, width: number, height = wid
 
 /** Wraps a 3D GPU texture (density, light shafts, fish SDF, aeration) for linear sampling in TSL. */
 export function wrapLinear3D(gpuTexture: GPUTexture, width: number, height: number, depth: number): THREE.Texture {
-  const tex = new THREE.ExternalTexture(gpuTexture);
-  (tex as unknown as { is3DTexture: boolean }).is3DTexture = true;
-  (tex as unknown as { image: object }).image = { width, height, depth };
+  const tex = createExternalTexture(gpuTexture, { width, height, depth }, { is3D: true, wrapR: THREE.ClampToEdgeWrapping });
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  (tex as unknown as { wrapR: number }).wrapR = THREE.ClampToEdgeWrapping;
   tex.generateMipmaps = false;
   return tex;
 }
 
 /** Wraps a float texture read only via textureLoad (unfilterable, no sampler bound). */
 export function wrapTexelTexture(gpuTexture: GPUTexture, width = gpuTexture.width, height = gpuTexture.height, depth = 0): THREE.Texture {
-  const tex = new THREE.ExternalTexture(gpuTexture);
-  if (depth > 0) (tex as unknown as { is3DTexture: boolean }).is3DTexture = true;
-  (tex as unknown as { image: object }).image = { width, height, ...(depth > 0 ? { depth } : {}) };
+  const tex = createExternalTexture(
+    gpuTexture,
+    { width, height, ...(depth > 0 ? { depth } : {}) },
+    depth > 0 ? { is3D: true } : undefined,
+  );
   tex.type = THREE.FloatType;
   tex.minFilter = THREE.NearestFilter;
   tex.magFilter = THREE.NearestFilter;
@@ -49,8 +67,7 @@ export function wrapTexelTexture(gpuTexture: GPUTexture, width = gpuTexture.widt
 
 /** Wraps the sea foam globe's mipmapped foam atlas. */
 export function wrapFoamMap(gpuTexture: GPUTexture): THREE.Texture {
-  const tex = new THREE.ExternalTexture(gpuTexture);
-  (tex as unknown as { image: object }).image = { width: FOAM_MAP_N, height: FOAM_MAP_N };
+  const tex = createExternalTexture(gpuTexture, { width: FOAM_MAP_N, height: FOAM_MAP_N });
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;
