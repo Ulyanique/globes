@@ -14,7 +14,7 @@
 
 import { mulberry32 } from '../math/random';
 import { add, cross, dot, len, mul, sub, unit as norm, type Vec3 } from '../math/vec3';
-import { BLADE_ROWS, bladeRowWidth, bladeShape, plantsOf } from './kelpGeometry';
+import { BLADE_ROWS, bladeRowWidth, bladeShape, generateFrondBlades, plantsOf } from './kelpGeometry';
 
 export { BLADE_ROWS, bladeRowWidth, bladeShape };
 
@@ -164,64 +164,7 @@ export function buildForest(radius: number, sandLevel: number, waterLevel: numbe
 
       // Blades along the frond at uneven spacings (now and then two together), each its own
       // size and shape, smaller towards the tip (younger); the last one the growing tip itself.
-      const stations: number[] = [];
-      let along = 0;
-      for (let i = 0; i < STIPE_NODES; i++) {
-        along += links[i];
-        stations.push(along);
-      }
-      const nodeAt = (arc: number): number => {
-        let node = 1;
-        while (node < STIPE_NODES - 1 && stations[node] < arc) node++;
-        return node;
-      };
-      let arc = 0.08 + 0.06 * rand();
-      let azimuth = rand() * Math.PI * 2;
-      const used = new Set<number>();
-      while (arc < length - 0.06) {
-        const pair = rand() < 0.18;
-        for (let k = 0; k < (pair ? 2 : 1); k++) {
-          let node = nodeAt(arc);
-          if (used.has(node)) node = Math.min(node + 1, STIPE_NODES - 2);
-          if (used.has(node)) continue;
-          used.add(node);
-          const young = Math.sqrt(Math.max(0, 1 - arc / length));
-          const bl = (0.13 + 0.15 * rand() ** 1.3) * (0.55 + 0.45 * young);
-          const r = rand();
-          // Usually one bladder; sometimes two or three; young blades near the tip may have none.
-          const bladders = young < 0.35 && r < 0.25 ? 0 : r < 0.62 ? 1 : r < 0.88 ? 2 : 3;
-          blades.push({
-            frond: fi,
-            attach: node,
-            azimuth: azimuth + (k ? Math.PI * (0.6 + 0.5 * rand()) : 0),
-            angle: 0.25 + 0.8 * rand(),
-            length: bl,
-            halfWidth: bl * (0.09 + 0.08 * rand()),
-            widest: 0.2 + 0.25 * rand(),
-            stalk: 0.08 + 0.14 * rand(),
-            bladders,
-            stalkLength: 0.01 + 0.009 * bladders + 0.006 * rand(),
-            seed: rand(),
-            nodes: [],
-          });
-        }
-        azimuth += Math.PI * (0.4 + 1.2 * rand());
-        arc += 0.035 + 0.1 * rand() ** 1.6;
-      }
-      blades.push({
-        frond: fi,
-        attach: STIPE_NODES - 1,
-        azimuth,
-        angle: 0.05,
-        length: 0.13 + 0.06 * rand(),
-        halfWidth: 0.014 + 0.006 * rand(),
-        widest: 0.35 + 0.15 * rand(),
-        stalk: 0.25,
-        bladders: 0,
-        stalkLength: 0.008,
-        seed: rand(),
-        nodes: [],
-      });
+      blades.push(...generateFrondBlades(fi, links, length, STIPE_NODES, rand));
     });
   }
 

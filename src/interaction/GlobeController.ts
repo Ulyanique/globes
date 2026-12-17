@@ -23,6 +23,8 @@ import { stepGlobeSprings, updateGlobeKinematics } from './globeRig';
 import {
   canvasPointerPos,
   computeGlobeScreenRadius,
+  computeSpinDrag,
+  computeTiltDrag,
   computeTouchSpread,
   projectGlobeOutline,
   projectWorldToScreen,
@@ -408,27 +410,26 @@ export class GlobeController {
         this.targetTwist = this.twist;
       }
       if (this.spinning) {
-        // Turning it about its centre, as if by its glass: across spins it about its own axis, up
-        // and down leans it (a drag of the globe's radius turns it a radian).
         const r = this.globeScreenRadius(this.toScreen(this.center, new THREE.Vector2()));
-        const max = this.cfg.maxTilt;
-        this.targetTwist = THREE.MathUtils.clamp(this.targetTwist + (p.x - this.last.x) / r, this.twist - SPIN_LEAD, this.twist + SPIN_LEAD);
-        this.targetLean = THREE.MathUtils.clamp(this.targetLean + (p.y - this.last.y) / r, -max, max);
+        const next = computeSpinDrag(this.targetTwist, this.targetLean, this.twist, p.x - this.last.x, p.y - this.last.y, r, this.cfg.maxTilt, SPIN_LEAD);
+        this.targetTwist = next.targetTwist;
+        this.targetLean = next.targetLean;
         this.last.copy(p);
         return;
       }
-      // Steering wheel around the pivot: the change in the pointer's angle about the
-      // pivot, with a minimum lever arm so grabbing near the pivot is not twitchy.
       const pivot = this.toScreen(this.pivot, new THREE.Vector2());
-      const rx = p.x - pivot.x;
-      const ry = -(p.y - pivot.y);
-      const dx = p.x - this.last.x;
-      const dy = -(p.y - this.last.y);
       const centerPx = this.toScreen(this.center, new THREE.Vector2());
-      const minArm = 0.6 * this.globeScreenRadius(centerPx);
-      const arm2 = Math.max(rx * rx + ry * ry, minArm * minArm);
-      const max = this.cfg.maxTilt;
-      this.targetTheta = THREE.MathUtils.clamp(this.targetTheta + (rx * dy - ry * dx) / arm2, -max, max);
+      this.targetTheta = computeTiltDrag(
+        this.targetTheta,
+        p.x,
+        p.y,
+        this.last.x,
+        this.last.y,
+        pivot.x,
+        pivot.y,
+        this.globeScreenRadius(centerPx),
+        this.cfg.maxTilt,
+      );
       this.last.copy(p);
       return;
     }

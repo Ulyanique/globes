@@ -1,5 +1,8 @@
 // Kelp grove layout, plant scatter, and blade outline helpers.
 
+import type { Vec3 } from '../math/vec3';
+
+
 export const BLADE_ROWS = 7;
 
 /** Where the kelp grows: groves (a centre on the bed, globe frame; spread; fronds per plant). */
@@ -50,4 +53,88 @@ export function bladeRowWidth(r: number, widest: number, stalk: number): number 
   const u = r / (BLADE_ROWS - 1);
   const h = 0.5 / (BLADE_ROWS - 1);
   return 1.04 * Math.max(bladeShape(u, widest, stalk), bladeShape(Math.max(u - h, 0), widest, stalk), bladeShape(Math.min(u + h, 1), widest, stalk), 0.12);
+}
+
+export interface BladeSpec {
+  frond: number;
+  attach: number;
+  azimuth: number;
+  angle: number;
+  length: number;
+  halfWidth: number;
+  widest: number;
+  stalk: number;
+  bladders: number;
+  stalkLength: number;
+  seed: number;
+  nodes: Vec3[];
+}
+
+/** Places blades and pneumatocysts at irregular spacings along a single frond stipe, plus its tip blade. */
+export function generateFrondBlades(
+  frondIndex: number,
+  links: readonly number[],
+  length: number,
+  stipeNodes: number,
+  rand: () => number,
+): BladeSpec[] {
+  const blades: BladeSpec[] = [];
+  const stations: number[] = [];
+  let along = 0;
+  for (let i = 0; i < stipeNodes; i++) {
+    along += links[i];
+    stations.push(along);
+  }
+  const nodeAt = (arc: number): number => {
+    let node = 1;
+    while (node < stipeNodes - 1 && stations[node] < arc) node++;
+    return node;
+  };
+  let arc = 0.08 + 0.06 * rand();
+  let azimuth = rand() * Math.PI * 2;
+  const used = new Set<number>();
+  while (arc < length - 0.06) {
+    const pair = rand() < 0.18;
+    for (let k = 0; k < (pair ? 2 : 1); k++) {
+      let node = nodeAt(arc);
+      if (used.has(node)) node = Math.min(node + 1, stipeNodes - 2);
+      if (used.has(node)) continue;
+      used.add(node);
+      const young = Math.sqrt(Math.max(0, 1 - arc / length));
+      const bl = (0.13 + 0.15 * rand() ** 1.3) * (0.55 + 0.45 * young);
+      const r = rand();
+      const bladders = young < 0.35 && r < 0.25 ? 0 : r < 0.62 ? 1 : r < 0.88 ? 2 : 3;
+      blades.push({
+        frond: frondIndex,
+        attach: node,
+        azimuth: azimuth + (k ? Math.PI * (0.6 + 0.5 * rand()) : 0),
+        angle: 0.25 + 0.8 * rand(),
+        length: bl,
+        halfWidth: bl * (0.09 + 0.08 * rand()),
+        widest: 0.2 + 0.25 * rand(),
+        stalk: 0.08 + 0.14 * rand(),
+        bladders,
+        stalkLength: 0.01 + 0.009 * bladders + 0.006 * rand(),
+        seed: rand(),
+        nodes: [],
+      });
+    }
+    azimuth += Math.PI * (0.4 + 1.2 * rand());
+    arc += 0.035 + 0.1 * rand() ** 1.6;
+  }
+  blades.push({
+    frond: frondIndex,
+    attach: stipeNodes - 1,
+    azimuth,
+    angle: 0.05,
+    length: 0.13 + 0.06 * rand(),
+    halfWidth: 0.014 + 0.006 * rand(),
+    widest: 0.35 + 0.15 * rand(),
+    stalk: 0.25,
+    bladders: 0,
+    stalkLength: 0.008,
+    seed: rand(),
+    nodes: [],
+  });
+  return blades;
 }

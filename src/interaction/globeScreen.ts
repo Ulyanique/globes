@@ -84,3 +84,41 @@ export function projectGlobeOutline(
   }
   return { x: mid.x, y: mid.y, rx, ry, angle: Math.atan2(along.y, along.x) };
 }
+
+/** Updates target twist and lean while ctrl-dragging the globe directly by its glass. */
+export function computeSpinDrag(
+  targetTwist: number,
+  targetLean: number,
+  twist: number,
+  dx: number,
+  dy: number,
+  radiusPx: number,
+  maxTilt: number,
+  spinLead: number,
+): { targetTwist: number; targetLean: number } {
+  return {
+    targetTwist: THREE.MathUtils.clamp(targetTwist + dx / radiusPx, twist - spinLead, twist + spinLead),
+    targetLean: THREE.MathUtils.clamp(targetLean + dy / radiusPx, -maxTilt, maxTilt),
+  };
+}
+
+/** Updates steering-wheel target tilt around the pivot, clamped by maxTilt with a minimum lever arm. */
+export function computeTiltDrag(
+  targetTheta: number,
+  px: number,
+  py: number,
+  lastX: number,
+  lastY: number,
+  pivotX: number,
+  pivotY: number,
+  radiusPx: number,
+  maxTilt: number,
+): number {
+  const rx = px - pivotX;
+  const ry = -(py - pivotY);
+  const dx = px - lastX;
+  const dy = -(py - lastY);
+  const minArm = 0.6 * radiusPx;
+  const arm2 = Math.max(rx * rx + ry * ry, minArm * minArm);
+  return THREE.MathUtils.clamp(targetTheta + (rx * dy - ry * dx) / arm2, -maxTilt, maxTilt);
+}

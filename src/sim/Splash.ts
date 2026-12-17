@@ -18,6 +18,7 @@ import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import splashWGSL from './shaders/splash.wgsl?raw';
 import { FOAM_QUEUE } from './Foam';
+import { SPLASH_KERNEL_ENTRIES, parseSplashStats, writeSplashUniform } from './splashParams';
 import { applyCsvParams, parseCsvParams } from './query';
 
 /** The pools' room (each has two halves: this frame's and the next's). */
@@ -162,19 +163,7 @@ export class Splash {
       22: this.drops.createView(),
     };
     // (Each kernel's bindings, as it uses them.)
-    const entries: [string, number[]][] = [
-      ['spSpawn', [0, 1, 4, 5, 6, 7, 8, 18, 19, 20]],
-      ['spBubbles', [0, 2, 3, 4, 6, 7, 8, 18, 19, 20]],
-      ['spSpray', [0, 4, 6, 7, 8, 9, 18, 19, 20, 22]],
-      ['spWet', [0, 4, 6, 9, 11, 18, 19, 20, 22]],
-      ['spDrops', [0, 4, 6, 8, 9, 10, 20, 22]],
-      ['spDropMap', [0, 6, 9, 12, 20]],
-      ['spDropMerge', [0, 6, 9, 10, 12, 20, 22]],
-      ['spMapResolve', [12, 20, 22]],
-      ['spBin', [0, 6, 7, 8, 13, 20, 21]],
-      ['spBinCount', [13, 20, 21]],
-      ['spCommit', [6, 20]],
-    ];
+    const entries = SPLASH_KERNEL_ENTRIES;
     const make = async (name: string, used: number[]): Promise<SplashKernel> => {
       const pipeline = await d.createComputePipelineAsync({ label: name, layout: 'auto', compute: { module, entryPoint: name } });
       const group = d.createBindGroup({
@@ -192,26 +181,26 @@ export class Splash {
   }
 
   private writeUniform(dt: number, time: number): void {
-    const f = new Float32Array(this.u);
-    const u = new Uint32Array(this.u);
-    f[0] = dt;
-    f[1] = time % 4096;
-    u[2] = this.frame;
-    u[3] = this.cur;
-    u[4] = BUBBLE_CAP;
-    u[5] = SPRAY_CAP;
-    u[6] = DROP_CAP;
-    u[7] = FOAM_QUEUE;
-    u[8] = SPLASH_GRID;
-    f[9] = (2 * this.radius) / SPLASH_GRID;
-    u[10] = DROP_MAP_N;
-    u[11] = WET_N;
-    u[12] = DROP_ROW;
-    f[13] = this.gravity;
-    f[14] = this.capillaryLength;
-    f.set(BUBBLE_K, 16);
-    f.set(this.wetK, 20);
-    f.set(this.dropK, 24);
+    writeSplashUniform(this.u, {
+      dt,
+      time,
+      frame: this.frame,
+      cur: this.cur,
+      bubbleCap: BUBBLE_CAP,
+      sprayCap: SPRAY_CAP,
+      dropCap: DROP_CAP,
+      foamQueue: FOAM_QUEUE,
+      splashGrid: SPLASH_GRID,
+      radius: this.radius,
+      dropMapN: DROP_MAP_N,
+      wetN: WET_N,
+      dropRow: DROP_ROW,
+      gravity: this.gravity,
+      capillaryLength: this.capillaryLength,
+      bubbleK: BUBBLE_K,
+      wetK: this.wetK,
+      dropK: this.dropK,
+    });
     this.device.queue.writeBuffer(this.uniform, 0, this.u);
   }
 
@@ -285,24 +274,6 @@ export class Splash {
     const c = new Uint32Array(rd.getMappedRange().slice(0));
     rd.unmap();
     rd.destroy();
-    return {
-      bubbles: c[0 + next],
-      spray: c[2 + next],
-      drops: c[4 + next],
-      droppedBubbles: c[8],
-      droppedSpray: c[9],
-      droppedDrops: c[10],
-      bubblesBurst: c[11],
-      bubblesInAir: c[12],
-      sprayIntoWater: c[13],
-      sprayOntoGlass: c[14],
-      dropsLeftByWater: c[15],
-      dropsIntoWater: c[16],
-      dropsRunTogether: c[17],
-      trailLines: c[18],
-      dropsFallen: c[19],
-      dropsDried: c[20],
-      linesBeaded: c[21],
-    };
+    return parseSplashStats(c, next);
   }
 }
