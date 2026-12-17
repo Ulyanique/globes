@@ -95,4 +95,46 @@ describe('module architecture invariants', () => {
 
     assert.deepEqual(cycles, [], `circular runtime imports found:\n${cycles.join('\n')}`);
   });
+
+  it('keeps every src/**/*.ts file under 250 lines', () => {
+    const files = collectTsFiles(SRC_ROOT);
+    const oversized = [];
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8');
+      const lines = text.length === 0 ? 0 : text.replace(/\n$/, '').split('\n').length;
+      if (lines >= 250) oversized.push(`${relative(process.cwd(), file)} (${lines})`);
+    }
+    assert.deepEqual(oversized, [], `oversized src files:\n${oversized.join('\n')}`);
+  });
+
+  it('contains no explicit any, @ts-ignore, or @ts-expect-error in src/**/*.ts', () => {
+    const hits = [];
+    const forbidden = /:\s*any\b|\bas\s+any\b|@ts-ignore|@ts-expect-error/;
+    for (const file of collectTsFiles(SRC_ROOT)) {
+      const lines = readFileSync(file, 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        if (forbidden.test(line)) hits.push(`${relative(process.cwd(), file)}:${i + 1}`);
+      });
+    }
+    assert.deepEqual(hits, [], `forbidden TS escapes:\n${hits.join('\n')}`);
+  });
+
+  it('keeps every sim WGSL file balanced and referenced by src/', () => {
+    const wgslDir = join(SRC_ROOT, 'sim', 'shaders');
+    const wgslFiles = readdirSync(wgslDir).filter((f) => f.endsWith('.wgsl')).sort();
+    const sources = collectTsFiles(SRC_ROOT).map((f) => readFileSync(f, 'utf8'));
+    const issues = [];
+    for (const name of wgslFiles) {
+      const text = readFileSync(join(wgslDir, name), 'utf8');
+      let depth = 0;
+      for (const ch of text) {
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        if (depth < 0) break;
+      }
+      if (depth !== 0) issues.push(`${name}: unbalanced braces (${depth})`);
+      if (!sources.some((s) => s.includes(name))) issues.push(`${name}: unreferenced in src/`);
+    }
+    assert.deepEqual(issues, [], `WGSL issues:\n${issues.join('\n')}`);
+  });
 });

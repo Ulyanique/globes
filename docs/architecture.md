@@ -31,13 +31,20 @@ stops the animation loop from stepping the sim so tests can step it deterministi
 
 ## Module layout & build
 
-The TypeScript codebase is organized into `123` focused modules under `src/` (every file `< 250`
-lines, verified cycle-free by `tests/architecture.test.mjs`):
+The TypeScript codebase is organized into `123` runtime modules (`125` including
+`src/globals.d.ts` and `src/rt/webgpu-rt.d.ts`) under `src/` (every file `< 250` lines,
+cycle-free, no `any`/`@ts-ignore`):
 
 - **App & bootstrap (`src/app`, `src/main.ts`, `src/gpu`, `src/desktop`)**: `main.ts` wires
   startup; `world.ts` and `worldLoop.ts` assemble the WebGPU scene and drive the animation loop;
   `AppShell.ts` manages the globe switcher and UI; `bootstrap.ts` holds pure URL/fill/flow
-  helpers; `catalog.ts` lists the five globes.
+  helpers; `catalog.ts` lists the five globes; `styles.css` imports
+  `styles/{base,ui,overlays,cursor,desktop}.css`; `gpu/device.ts` and `gpu/externalTexture.ts`
+  handle WebGPU device setup and shared `ExternalTexture` metadata; `globals.d.ts` types
+  `window.globesHost` and `window.__globes`.
+- **Electron (`electron/`)**: `main.mjs` (window lifecycle, IPC, `DESKTOP_GLOBES`),
+  `desktop.mjs` (wallpaper and window placement), `preload.cjs` (`globesHost` bridge), and pure
+  testable helpers in `desktopHelpers.mjs` and `mainHelpers.mjs`.
 - **Fluid simulation (`src/sim/FluidSim.ts`, `src/sim/fluid/*`)**: `FluidSim.ts` is the facade
   over `simState.ts` / `simRuntime.ts` (lifecycle), `frame.ts` / `substep.ts` / `passes.ts`
   (encode orchestration), `buffers.ts` / `textures.ts` / `readback.ts` / `debug.ts` /
@@ -60,13 +67,16 @@ lines, verified cycle-free by `tests/architecture.test.mjs`):
   `GlobeController.ts` (`globeStage.ts`, `globeInput.ts`, `globeGlide.ts`, `globeRig.ts`,
   `globeScreen.ts`).
 
-**Tests & verification.** `npm run typecheck` runs `tsc --noEmit` (strict mode, unused checks);
-`npm test` runs `node --test tests/*.test.mjs` (`22` suites, `57` tests covering pure helpers,
-config/catalog invariants, zero circular runtime imports, and SHA-256 snapshot parity for `41`
-assembled WGSL variants). `vite.config.ts` splits `dist/assets/` into `three` (vendor),
-`shaders-sim` (`src/sim/shaders/`), `shaders-render` (`src/render/wgsl/`), `creatures`
-(`src/{fish,kelp,reef,rt}/`), and `index` (`~103 kB` app core, relative `./assets/` paths for
-Electron `file://`).
+**Tests & verification.** `npm run check` runs `npm run build && npm test`: `tsc --noEmit`
+(`strict`, `exactOptionalPropertyTypes`, `noFallthroughCasesInSwitch`, `noImplicitOverride`,
+`noImplicitReturns`, `verbatimModuleSyntax`, unused checks), `vite build`, and
+`node --test tests/*.test.mjs` (`24` suites, `67` tests covering pure helpers,
+Electron/preload IPC contract, config/catalog invariants, zero circular runtime imports,
+`< 250`-line module cap, no `any`/`@ts-ignore`, balanced/referenced `src/sim/shaders/*.wgsl`,
+and SHA-256 snapshot parity for `41` assembled WGSL variants). `vite.config.ts` splits
+`dist/assets/` into `three` (vendor), `shaders-sim` (`src/sim/shaders/`), `shaders-render`
+(`src/render/wgsl/`), `creatures` (`src/{fish,kelp,reef,rt}/`), and `index` (`~103 kB` app core,
+relative `./assets/` paths for Electron `file://`).
 
 ## three.js integration (r186)
 
