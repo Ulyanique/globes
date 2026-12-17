@@ -3,7 +3,7 @@
 import { RT_FEATURE } from '../rt/rt';
 
 export async function createDevice(): Promise<GPUDevice> {
-  if (!('gpu' in navigator)) {
+  if (!navigator.gpu) {
     throw new Error('WebGPU is not available in this browser.');
   }
 

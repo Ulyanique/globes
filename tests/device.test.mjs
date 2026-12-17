@@ -33,6 +33,9 @@ describe('createDevice', () => {
       const { createDevice } = await load('/src/gpu/device.ts');
       await assert.rejects(() => createDevice(), /WebGPU is not available/);
 
+      setNavigator({ gpu: undefined });
+      await assert.rejects(() => createDevice(), /WebGPU is not available/);
+
       setNavigator({ gpu: { requestAdapter: async () => null } });
       await assert.rejects(() => createDevice(), /No WebGPU adapter/);
     });

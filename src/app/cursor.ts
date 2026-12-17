@@ -137,6 +137,7 @@ export class Cursor {
       // (Back in the window: the ring starts where the pointer is, not where it left.)
       this.ringX = e.clientX;
       this.ringY = e.clientY;
+      this.ring.style.transform = `translate3d(${this.ringX}px, ${this.ringY}px, 0)`;
       this.show(true);
     }
     this.x = e.clientX;
