@@ -1,20 +1,11 @@
 // Primary camera ray tracer (globes_trace) for the globe glass, cavity march, and surface hits.
 
 import { FOAM_PARAMS, type FoamLook } from './foam';
+import { TRACE_ENTRY_WGSL } from './traceEntry';
+import { traceMarchWGSL } from './traceMarch';
 
 // The water march on the ray tracing hardware (src/rt/rtWGSL.ts: rt_march), in place of
 // globes_trace's loop through every step of the way.
-const RT_MARCH = /* wgsl */ `    // (The same march, its samples taken only where the hardware finds there may be anything:
-    // src/rt.)
-    let marched = rt_march(tlas, p, dir, tStop, inWater, iso, stepLen, probe, vol, densTex, densSamp, sandTex, sandSamp, 3.0 * lit.z * pathLen, 3.0 * lit.z);
-    event = marched.event;
-    t = marched.t;
-    tPrev = marched.tPrev;
-    if (GLOBES_EDGES) {
-      if (marched.edge) { globesEdge |= 4u; }
-      nearBed = marched.nearBed;
-    }`;
-
 /** Returns WGSL globals and globes_trace() specialized for hardware RT and sea-foam flags. */
 export function traceWGSL(rt: boolean, foam: FoamLook | null): string {
   return /* wgsl */ `// Traces one camera ray through the glass and the water, in the globe's translating frame
@@ -37,100 +28,7 @@ fn globes_trace(ro: vec3f, rd: vec3f, rot: mat3x3f, vol: vec4f, prm: vec4f, dens
   let iso = prm.x;
   let stepLen = prm.y;
   let normalEps = prm.z;
-  let probe = prm.w;
-  let hitO = globes_sphere(ro, rd, GLOBES_R_OUT);
-  if (hitO.x <= 0.0) {
-    // (Kelp globe: just past the rim, the pixel's other rays may meet the glass.)
-    if (GLOBES_EDGES) {
-      let b = dot(ro, rd);
-      if (sqrt(max(dot(ro, ro) - b * b, 0.0)) - GLOBES_R_OUT < 3.0 * lit.z * abs(b)) { globesEdge |= 1u; }
-    }
-    return globes_bg(bgTex, bgSamp, ro, rd);
-  }
-
-  var col = vec3f(0.0);
-  var thr = vec3f(1.0);
-
-  // Outer glass surface.
-  var p = ro + rd * hitO.x;
-  let nO = normalize(p);
-  if (GLOBES_EDGES && -dot(rd, nO) < 0.3) { globesEdge |= 1u; } // (towards the rim)
-  let F0 = globes_fresnel(clamp(-dot(rd, nO), 0.0, 1.0), 1.0, GLOBES_IOR_GLASS);
-  col += F0 * globes_bg(bgTex, bgSamp, p, reflect(rd, nO));
-  thr *= 1.0 - F0;
-  var dir = refract(rd, nO, 1.0 / GLOBES_IOR_GLASS);
-  if (dot(dir, dir) < 0.5) { dir = rd; }
-
-  // Through the glass wall. Rays near the rim never reach the cavity.
-  let hitI = globes_sphere(p, dir, GLOBES_R_IN);
-  if (hitI.x <= 0.0) {
-    globesEdge |= 1u;
-    let tOut = globes_sphere(p, dir, GLOBES_R_OUT).y;
-    thr *= exp(-GLOBES_GLASS_ABS * tOut);
-    col += thr * globes_exitGlass(p + dir * tOut, dir, bgTex, bgSamp);
-    return col;
-  }
-  thr *= exp(-GLOBES_GLASS_ABS * hitI.x);
-  p = p + dir * hitI.x;
-  var pathLen = hitO.x + hitI.x; // camera to here, for the motes' pixel footprint
-
-  // Sand pressed against the glass: we see the side of the sand layer.
-  let nI = normalize(p);
-  if (globes_sandAgainstGlass(sandTex, sandSamp, p)) {
-    // (Kelp globe: near the line where the sand leaves the glass, the pixel's other rays may see
-    // past it.)
-    if (GLOBES_EDGES) {
-      let hr = length(p.xz);
-      let k = 1.0 - min(0.02, 0.5 * hr) / max(hr, 1e-5);
-      if (globes_sandTop(sandTex, sandSamp, vec3f(p.x * k, p.y, p.z * k)) - p.y < 4.0 * lit.z * pathLen) { globesEdge |= 8u; }
-    }
-    col += thr * globes_sandAtGlass(p, rot);
-    return col;
-  }
-
-  // Into the cavity: water below the line, air above.
-  // (The lift at the glass itself: the water meets the glass at the top of its meniscus.)
-  var inWater = globes_densRaw(densTex, densSamp, p - nI * probe - vec3f(0.0, globes_meniscus(p).x, 0.0), vol) > iso;
-  var nMed = select(1.0, GLOBES_IOR_WATER, inWater);
-  // A drop on the glass here (above the water: the splash's): the ray passes into its water and
-  // out through its cap into the air, bent as by a lens.
-  var drop = GlobesDrop(vec3f(0.0), vec3f(0.0), 0.0, 1.0, 0.0, 0.0, 1e9);
-  if (!inWater) {
-    drop = globes_dropAt(dropTex, rot, p);
-    if (GLOBES_EDGES && abs(drop.edge) < 2.0 * lit.z * pathLen) { globesEdge |= 128u; }
-  }
-  if (drop.w > 0.0) {
-    let FW = globes_fresnel(clamp(-dot(dir, nI), 0.0, 1.0), GLOBES_IOR_GLASS, GLOBES_IOR_WATER);
-    col += thr * FW * globes_bg(bgTex, bgSamp, p, reflect(dir, nI));
-    thr *= 1.0 - FW;
-    let lens = globes_dropOut(drop, rot, p, refract(dir, nI, GLOBES_IOR_GLASS / GLOBES_IOR_WATER));
-    if (lens.F >= 1.0) {
-      // (Towards its edge the surface turns the ray back, out through the glass: the room behind
-      // us, dimmed.)
-      col += thr * 0.8 * globes_bg(bgTex, bgSamp, p, lens.dir);
-      return col;
-    }
-    col += thr * lens.F * globes_bg(bgTex, bgSamp, p, reflect(dir, nI));
-    thr *= 1.0 - lens.F;
-    p = lens.p;
-    dir = lens.dir;
-  } else {
-    let inDir = refract(dir, nI, GLOBES_IOR_GLASS / nMed);
-    if (dot(inDir, inDir) < 0.5) {
-      // Total internal reflection inside the wall: the ray skims round the shell.
-      globesEdge |= 1u;
-      let rdir = reflect(dir, nI);
-      let tOut = globes_sphere(p, rdir, GLOBES_R_OUT).y;
-      thr *= exp(-GLOBES_GLASS_ABS * tOut);
-      col += thr * globes_exitGlass(p + rdir * tOut, rdir, bgTex, bgSamp);
-      return col;
-    }
-    let FI = globes_fresnel(clamp(-dot(dir, nI), 0.0, 1.0), GLOBES_IOR_GLASS, nMed);
-    col += thr * FI * globes_bg(bgTex, bgSamp, p, reflect(dir, nI));
-    thr *= 1.0 - FI;
-    dir = inDir;
-  }
-
+  let probe = prm.w;${TRACE_ENTRY_WGSL}
   // The koi: the box its shape is baked into (the koi pass traces it; the main pass only
   // notes rays that pass near it).
   let koiMisc = textureLoad(poseTex, vec2i(KOI_MISC, 0), 0);
@@ -179,105 +77,7 @@ fn globes_trace(ro: vec3f, rd: vec3f, rot: mat3x3f, vol: vec4f, prm: vec4f, dens
       if (foodHit.near) { globesEdge |= 16u; }
     }
     let tStop = min(min(min(tWall, kh.body), kelpHit.t), min(min(reefHit.t, fishT), foodHit.t));
-
-    // The water march: air/water interfaces and the sand bed, up to the koi, the kelp or the glass.
-    var t = 0.5 * stepLen;
-    var tPrev = 0.0;
-    var event = 0; // 1: water surface, 2: sand, 3: koi
-    var nearBed = false;
-${rt ? RT_MARCH : `    // The next sample is read with this one, where it will be if this one is far enough above
-    // the sand for a whole step (it nearly always is), so the two reads wait together rather
-    // than in turn; it is used only if so. (The same samples, in the same order: the march waits
-    // on its reads, and this took a third off a shaking globe's.)
-    var ahead = false;
-    var aheadAbove = 0.0;
-    var aheadDv = 0.0;
-    for (var it = 0; it < 768; it++) {
-      // The last sample is taken right at the stop (the glass), so thin wedges against it (the
-      // meniscus, the sand's edge) are never stepped over.
-      let last = t >= tStop;
-      t = min(t, tStop - 1e-4);
-      let q = p + dir * t;
-      var above: f32;
-      var dv: f32;
-      if (ahead) {
-        above = aheadAbove;
-        dv = aheadDv;
-        ahead = false;
-      } else {
-        above = globes_aboveSand(sandTex, sandSamp, q);
-        dv = globes_dens(densTex, densSamp, q, vol);
-        let qn = p + dir * min(t + stepLen, tStop - 1e-4);
-        aheadAbove = globes_aboveSand(sandTex, sandSamp, qn);
-        aheadDv = globes_dens(densTex, densSamp, qn, vol);
-        ahead = 0.5 * above >= stepLen;
-      }
-      if (above < 0.0) {
-        event = 2;
-        break;
-      }
-      // (Kelp globe: passing close to the water's surface or the sand, the pixel's other rays
-      // may meet them.)
-      if (GLOBES_EDGES) {
-        // (Close to the water's surface out in the open: against the glass and the sand the
-        // density dips a little without a surface there.)
-        if (abs(dv - iso) < 0.15 && above > 3.0 * probe && length(q) < GLOBES_R_IN - 1.5 * probe) { globesEdge |= 4u; }
-        if (above < 3.0 * lit.z * (pathLen + t)) { nearBed = true; }
-      }
-      if ((dv > iso) != inWater
-          && !globes_boundarySliver(densTex, densSamp, sandTex, sandSamp, q, vol, iso, inWater, probe)) {
-        event = 1;
-        break;
-      }
-      if (last) { break; }
-      tPrev = t;
-      // Close to the sand, step by a fraction of the height above it so thin edges of the bed
-      // (where it thins out against the glass) are not stepped over.
-      t += clamp(0.5 * above, 0.2 * stepLen, stepLen);
-    }`}
-    // (Passing close by the bed without landing on it: the pixel's other rays may meet it.)
-    if (GLOBES_EDGES && nearBed && event != 2) { globesEdge |= 8u; }
-    if (event == 1 || event == 2) {
-      var a = tPrev;
-      var b = t;
-      for (var k = 0; k < 6; k++) {
-        let m = 0.5 * (a + b);
-        let q = p + dir * m;
-        var past = false;
-        if (event == 2) {
-          past = globes_inSand(sandTex, sandSamp, q);
-        } else {
-          past = (globes_dens(densTex, densSamp, q, vol) > iso) != inWater;
-        }
-        if (past) { b = m; } else { a = m; }
-      }
-      t = 0.5 * (a + b);
-    } else if (GLOBES_FOOD && foodHit.k >= 0) {
-      event = 7;
-      t = foodHit.t;
-    } else if (GLOBES_KOI && kh.body < tWall) {
-      event = 3;
-      t = kh.body;
-    } else if (GLOBES_KELP && kelpHit.prim >= 0) {
-      event = 4;
-      t = kelpHit.t;
-    } else if (GLOBES_CLOWN && fishRow >= 0) {
-      event = 6;
-      t = fishT;
-    } else if (GLOBES_REEF && reefHit.prim >= 0) {
-      event = 5;
-      t = reefHit.t;
-    } else {
-      t = tWall;
-    }
-    if (!GLOBES_KOI && koiVisible && !globesKoiNear) {
-      globesKoiNear = globes_koiNear(poseTex, fieldTex, fieldSamp, p, dir, t);
-    }
-    // (The reef's first pass: near a clownfish, the second pass must draw the pixel.)
-    if (GLOBES_REEF && !GLOBES_CLOWN && !globesKoiNear) {
-      globesKoiNear = globes_clownNear(poseTex, fieldTex, fieldSamp, p, dir, t);
-    }
-
+${traceMarchWGSL(rt)}
     // Along the stretch, in order: the light the water scatters towards us (shafts, motes) and
     // the koi's translucent fins in front of whatever ended it.
     let phase = 0.65 * globes_hg(dot(GLOBES_SUN_DIR_WATER, dir), 0.7) + 0.35 * globes_hg(dot(GLOBES_SUN_DIR_WATER, dir), 0.0);
