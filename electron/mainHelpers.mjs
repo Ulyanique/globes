@@ -22,3 +22,17 @@ export function buildPageUrl({ useDist, root, devUrl = '', envQuery = '', query 
 export function isAllowedDesktopGlobe(globe, allowlist) {
   return typeof globe === 'string' && allowlist.has(globe);
 }
+
+/** Returns true only when targetUrl stays on the same file path (dist) or origin (dev server). */
+export function isAllowedNavigation(targetUrl, expectedUrl) {
+  try {
+    const target = new URL(targetUrl);
+    const expected = new URL(expectedUrl);
+    if (expected.protocol === 'file:') {
+      return target.protocol === 'file:' && target.pathname === expected.pathname;
+    }
+    return target.origin === expected.origin;
+  } catch {
+    return false;
+  }
+}

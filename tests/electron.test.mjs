@@ -15,6 +15,7 @@ import {
   buildPageUrl,
   computeViewerBounds,
   isAllowedDesktopGlobe,
+  isAllowedNavigation,
 } from '../electron/mainHelpers.mjs';
 
 describe('electron desktopHelpers', () => {
@@ -177,5 +178,22 @@ describe('electron mainHelpers and preload IPC contract', () => {
       invoked.map(([channel]) => channel).sort(),
       mainHandlers,
     );
+  });
+
+  it('restricts navigation to expected file path or dev origin and wires guards in main.mjs', () => {
+    const distBase = 'file:///srv/globes/dist/index.html?globe=water';
+    assert.equal(isAllowedNavigation('file:///srv/globes/dist/index.html?globe=reef', distBase), true);
+    assert.equal(isAllowedNavigation('file:///etc/passwd', distBase), false);
+    assert.equal(isAllowedNavigation('https://example.com/', distBase), false);
+    assert.equal(isAllowedNavigation('not a url', distBase), false);
+
+    const devBase = 'http://localhost:5173/';
+    assert.equal(isAllowedNavigation('http://localhost:5173/?mode=desktop&globe=foam', devBase), true);
+    assert.equal(isAllowedNavigation('http://localhost:9999/', devBase), false);
+    assert.equal(isAllowedNavigation('https://example.com/', devBase), false);
+
+    const mainSrc = fs.readFileSync(new URL('../electron/main.mjs', import.meta.url), 'utf8');
+    assert.ok(mainSrc.includes("setWindowOpenHandler(() => ({ action: 'deny' }))"));
+    assert.ok(mainSrc.includes("win.webContents.on('will-navigate'"));
   });
 });

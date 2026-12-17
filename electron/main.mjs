@@ -6,7 +6,7 @@ import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopScene } from './desktop.mjs';
-import { buildPageUrl, computeViewerBounds, isAllowedDesktopGlobe } from './mainHelpers.mjs';
+import { buildPageUrl, computeViewerBounds, isAllowedDesktopGlobe, isAllowedNavigation } from './mainHelpers.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const useDist = app.isPackaged || process.env.GLOBES_DIST === '1';
@@ -52,6 +52,13 @@ const webPreferences = {
   backgroundThrottling: false,
 };
 
+function guardNavigation(win, expectedUrl) {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedNavigation(url, expectedUrl)) event.preventDefault();
+  });
+}
+
 /** The app: the collection, one globe at a time. It opens at 16:9, and takes any shape after. */
 async function createAppWindow(globe) {
   const { width, height } = computeViewerBounds(screen.getPrimaryDisplay().workArea);
@@ -70,7 +77,9 @@ async function createAppWindow(globe) {
   });
   if (!hidden) win.once('ready-to-show', () => win.show());
   try {
-    await win.loadURL(await pageUrl(globe ? { globe } : {}));
+    const url = await pageUrl(globe ? { globe } : {});
+    guardNavigation(win, url);
+    await win.loadURL(url);
   } catch (err) {
     if (!win.isDestroyed()) win.destroy();
     throw err;
@@ -98,7 +107,9 @@ async function createDesktopWindow(globe) {
   });
   win.once('ready-to-show', () => win.show());
   try {
-    await win.loadURL(await pageUrl({ mode: 'desktop', globe }));
+    const url = await pageUrl({ mode: 'desktop', globe });
+    guardNavigation(win, url);
+    await win.loadURL(url);
   } catch (err) {
     if (!win.isDestroyed()) win.destroy();
     throw err;
@@ -151,9 +162,18 @@ ipcMain.handle('globes:desktop-menu', (event, globe) => {
   ]).popup({ window: win });
 });
 
-app.whenReady().then(() => createAppWindow());
+app.whenReady().then(() =>
+  createAppWindow().catch((err) => {
+    console.error('[globes] failed to start viewer:', err);
+    app.quit();
+  }),
+);
 
 app.on('window-all-closed', async () => {
-  await devServer?.close();
+  try {
+    await devServer?.close();
+  } catch (err) {
+    console.error('[globes] failed to close dev server:', err);
+  }
   app.quit();
 });
