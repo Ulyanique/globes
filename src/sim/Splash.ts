@@ -18,6 +18,7 @@ import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import splashWGSL from './shaders/splash.wgsl?raw';
 import { FOAM_QUEUE } from './Foam';
+import { readCtrlWords } from './foamConstants';
 import {
   buildSplashKernels,
   buildSplashResourceMap,
@@ -220,18 +221,9 @@ export class Splash {
   /** Dev: how many of each there are now, and what became of them (counted since the pools were
    *  last emptied). */
   async stats(): Promise<Record<string, number>> {
-    const d = this.device;
-    const rd = d.createBuffer({ size: CTRL_WORDS * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const enc = d.createCommandEncoder();
-    enc.copyBufferToBuffer(this.ctrl, 0, rd, 0, CTRL_WORDS * 4);
-    d.queue.submit([enc.finish()]);
     // (Between frames the next frame's pools are the halves not this frame's: 1 - cur. Taken now,
     // as the copy is: more frames go by before it is read.)
     const next = 1 - this.cur;
-    await rd.mapAsync(GPUMapMode.READ);
-    const c = new Uint32Array(rd.getMappedRange().slice(0));
-    rd.unmap();
-    rd.destroy();
-    return parseSplashStats(c, next);
+    return parseSplashStats(await readCtrlWords(this.device, this.ctrl, CTRL_WORDS), next);
   }
 }

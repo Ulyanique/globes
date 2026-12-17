@@ -56,12 +56,14 @@ import {
   FOAM_KNOBS,
   FOAM_MAP_N,
   FOAM_PART_W,
+  FOAM_PASS_DIMS,
   FOAM_QUEUE,
   FOAM_RATE,
   MIPS,
   SURF_N,
   W_WORDS,
   computeFoamDimensions,
+  readCtrlWords,
 } from './foamConstants';
 
 export { AERATION_N, FOAM_BIN_W, FOAM_CTRL_QUEUE, FOAM_MAP_N, FOAM_PART_W, FOAM_QUEUE };
@@ -221,16 +223,7 @@ export class Foam {
     encodeFoamPasses(
       enc,
       this.buffers,
-      {
-        surfN: SURF_N,
-        foamQueue: FOAM_QUEUE,
-        bubbleCap: BUBBLE_CAP,
-        aerationN: AERATION_N,
-        boilCap: BOIL_CAP,
-        foamCap: FOAM_CAP,
-        mapN: FOAM_MAP_N,
-        mips: MIPS,
-      },
+      FOAM_PASS_DIMS,
       beginPass,
       (pass, name, groups, set) => this.run(pass, name, groups, set),
     );
@@ -253,18 +246,9 @@ export class Foam {
 
   /** Dev: how many of each there are now, and what was dropped for want of room or made. */
   async stats(): Promise<Record<string, number>> {
-    const d = this.device;
-    const rd = d.createBuffer({ size: CTRL_WORDS * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const enc = d.createCommandEncoder();
-    enc.copyBufferToBuffer(this.ctrl, 0, rd, 0, CTRL_WORDS * 4);
-    d.queue.submit([enc.finish()]);
     // (Between frames the next frame's pools are the ones not this frame's: 1 - cur. Taken now,
     // as the copy is: more frames go by before it is read.)
     const next = 1 - this.cur;
-    await rd.mapAsync(GPUMapMode.READ);
-    const c = new Uint32Array(rd.getMappedRange().slice(0));
-    rd.unmap();
-    rd.destroy();
-    return parseFoamStats(c, next);
+    return parseFoamStats(await readCtrlWords(this.device, this.ctrl, CTRL_WORDS), next);
   }
 }

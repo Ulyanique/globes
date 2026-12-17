@@ -42,3 +42,27 @@ export function computeFoamDimensions(
   const boilN = Math.ceil((2 * radius) / (BOIL_CELL * m));
   return { m, share, binN, boilN, nBins: binN * binN + 1 };
 }
+
+export const FOAM_PASS_DIMS = {
+  surfN: SURF_N,
+  foamQueue: FOAM_QUEUE,
+  bubbleCap: BUBBLE_CAP,
+  aerationN: AERATION_N,
+  boilCap: BOIL_CAP,
+  foamCap: FOAM_CAP,
+  mapN: FOAM_MAP_N,
+  mips: MIPS,
+} as const;
+
+/** Reads a uint32 counter buffer back from the GPU via a short-lived staging buffer. */
+export async function readCtrlWords(device: GPUDevice, src: GPUBuffer, words: number): Promise<Uint32Array> {
+  const rd = device.createBuffer({ size: words * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const enc = device.createCommandEncoder();
+  enc.copyBufferToBuffer(src, 0, rd, 0, words * 4);
+  device.queue.submit([enc.finish()]);
+  await rd.mapAsync(GPUMapMode.READ);
+  const copy = new Uint32Array(rd.getMappedRange().slice(0));
+  rd.unmap();
+  rd.destroy();
+  return copy;
+}
