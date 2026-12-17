@@ -70,17 +70,16 @@ export function pickKoiTarget(opts: {
   const yHi = Math.min(level - 0.19 * scale, yMid + 0.1);
   let best: Vec3 = [0, 0.5 * (yLo + yHi), 0];
   let bestScore = -1e9;
-  for (let k = 0; k < 8; k++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     const y = yLo + (yHi - yLo) * rand();
-    // Preserves existing loop-counter behavior verbatim (flagged for review separately).
-    const rMax = Math.max(0.05, Math.sqrt(Math.max(radius * radius - y * y, 0)) - 0.22 * k);
+    const rMax = Math.max(0.05, Math.sqrt(Math.max(radius * radius - y * y, 0)) - 0.22 * scale);
     const a = rand() * Math.PI * 2;
     const rr = rMax * Math.sqrt(rand());
     const cx = c ? clamp(c[0], -0.3, 0.3) : 0;
     const cz = c ? clamp(c[2], -0.3, 0.3) : 0;
     const p: Vec3 = [cx + rr * Math.cos(a), y, cz + rr * Math.sin(a)];
     const pr = len(p);
-    if (pr > radius - 0.2 * k) continue;
+    if (pr > radius - 0.2 * scale) continue;
     const d = sub(p, head);
     const dist = len(d);
     const ahead = dot(norm(d), h);

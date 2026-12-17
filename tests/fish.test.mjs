@@ -224,4 +224,29 @@ describe('shared math and fish helpers', () => {
       assert.equal(exposed.startled, true);
     });
   });
+
+  it('pickKoiTarget uses scale rather than loop index for glass clearance', async () => {
+    await withVite(async (load) => {
+      const { pickKoiTarget } = await load('/src/fish/koiMotion.ts');
+      const { len } = await load('/src/math/vec3.ts');
+      const scale = 0.8;
+      // Constant RNG returning 0.999 forces rr ~= rMax on every attempt;
+      // previously k >= 5 collapsed rMax to 0.05 and rejected points via radius - 0.2 * k.
+      // With scale = 0.8, all candidates stay strictly inside radius - 0.2 * scale.
+      const calls = [0.5, 0.0, 0.99, 0.9];
+      let idx = 0;
+      const target = pickKoiTarget({
+        head: [0, 0, 0],
+        heading: [1, 0, 0],
+        centroid: [0, 0, 0],
+        radius: 1.0,
+        sandLevel: -0.7,
+        level: 0.7,
+        scale,
+        rand: () => calls[idx++ % calls.length],
+      });
+      assert.ok(len(target) <= 1.0 - 0.2 * scale + 1e-12);
+      assert.ok(Math.hypot(target[0], target[2]) > 0.5, 'valid outer-water candidate must not be collapsed by loop index');
+    });
+  });
 });
