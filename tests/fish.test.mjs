@@ -249,4 +249,97 @@ describe('shared math and fish helpers', () => {
       assert.ok(Math.hypot(target[0], target[2]) > 0.5, 'valid outer-water candidate must not be collapsed by loop index');
     });
   });
+
+  it('clownSteer, koiSteer, and foodPhysics preserve pitch limits, glide drag, glass clamp, and eating', async () => {
+    await withVite(async (load) => {
+      const { steerClownMotion } = await load('/src/fish/clownSteer.ts');
+      const { stepKoiSteering } = await load('/src/fish/koiSteer.ts');
+      const { FOOD_RADIUS, stepFoodFlake } = await load('/src/fish/foodPhysics.ts');
+      const { len } = await load('/src/math/vec3.ts');
+
+      const cs = steerClownMotion({
+        dt: 0.1,
+        state: 'venture',
+        nestled: false,
+        tl: 0.2,
+        head: [0, 0, 0],
+        vel: [0, 0, 0],
+        facing: [1, 0, 0],
+        up: [0, 1, 0],
+        swing: [0, 0, 0],
+        turnRate: 0,
+        roll: 0,
+        want: [0, 1, 0],
+        spotFacing: [1, 0, 0],
+        speed: 0.3,
+        accel: 1,
+        water: [0, 0, 0],
+        airAbove: 0.5,
+        partner: { head: [0.02, 0, 0], tl: 0.2 },
+        foodPos: null,
+      });
+      assert.ok(cs.vel[0] < 0, 'partner repulsion pushes fish away along -x');
+      assert.ok(cs.head[1] < 0.05, 'airAbove keeps fish diving below air');
+      assert.ok(Math.abs(cs.facing[1]) <= Math.sin(0.62) + 1e-6);
+
+      const glide = stepKoiSteering({
+        dt: 0.2,
+        time: 0,
+        state: 'glide',
+        tl: 0.3,
+        head: [0, 0, 0],
+        heading: [1, 0, 0],
+        want: [1, 0.9, 0],
+        urgency: 0,
+        airAbove: 0.5,
+        foodPoint: null,
+        yaw: 0,
+        yawRate: 0,
+        pitch: 0,
+        pitchRate: 0,
+        roll: 0,
+        speed: 0.2,
+        activity: 0.5,
+        freq: 2,
+        phase: 0,
+        amp: 0.02,
+      });
+      assert.ok(glide.speed < 0.2 && glide.speed >= 0.05 * 0.3, 'glide decays speed down to floor');
+      assert.ok(glide.pitch < 0, 'airAbove pitches koi downward');
+
+      const baseFlake = () => ({
+        pos: [0.995, 0, 0],
+        vel: [2, 0, 0],
+        normal: [0, 1, 0],
+        turn: 0,
+        spin: [0, 0, 0],
+        size: 1,
+        seed: 0.5,
+        age: 0.2,
+        wet: false,
+        landed: null,
+        notice: [],
+        eater: -1,
+        eaten: 0,
+        wander: [0, 0, 0],
+      });
+      const fGlass = baseFlake();
+      assert.equal(stepFoodFlake(fGlass, 0, 0.1, null, null, 0, { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], iso: 0.5, radius: 1 }, [], null, [0, 1, 0], [0, -1, 0], 9.8, () => 0.5), 'keep');
+      assert.ok(len(fGlass.pos) <= 1 - FOOD_RADIUS - 0.004 + 1e-6);
+
+      const fLand = baseFlake();
+      fLand.pos = [0, -0.5, 0];
+      fLand.vel = [0, 0, 0];
+      const probes = new Float32Array([0, 0, 0, 1]);
+      const sand = new Float32Array([-0.4]);
+      assert.equal(stepFoodFlake(fLand, 0, 0.016, probes, sand, 0, { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], iso: 0.5, radius: 1 }, [], null, [0, 1, 0], [0, -1, 0], 9.8, () => 0.5), 'keep');
+      assert.ok(fLand.landed !== null, 'flake settles on sand');
+
+      const fEat = baseFlake();
+      fEat.pos = [-0.014, 0, 0];
+      fEat.eater = 0;
+      const feeders = [{ mouthAt: () => [0, 0, 0], ahead: () => [1, 0, 0], reach: 0.1 }];
+      assert.equal(stepFoodFlake(fEat, 0, 0.05, null, null, 0, { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], iso: 0.5, radius: 1 }, feeders, null, [0, 1, 0], [0, -1, 0], 9.8, () => 0.5), 'eaten');
+    });
+  });
 });

@@ -32,7 +32,7 @@ describe('Foam/Splash query parsing', () => {
 
   it('foamParams packs uniforms, keeps kernel table intact, and parses stats offsets', async () => {
     await withVite(async (load) => {
-      const { FOAM_KERNEL_ENTRIES, parseFoamStats, writeFoamUniform } = await load('/src/sim/foamParams.ts');
+      const { FOAM_KERNEL_ENTRIES, encodeFoamMap, parseFoamStats, writeFoamUniform } = await load('/src/sim/foamParams.ts');
       assert.equal(FOAM_KERNEL_ENTRIES.length, 15);
       assert.ok(FOAM_KERNEL_ENTRIES.some(([name]) => name === 'wwFoamExport'));
 
@@ -85,6 +85,13 @@ describe('Foam/Splash query parsing', () => {
       assert.equal(stats.boils, 33);
       assert.equal(stats.queued, 44);
       assert.equal(stats.bubblesInAir, 55);
+
+      const dispatches = [];
+      encodeFoamMap({}, 512, 7, (_p, name, groups, set) => dispatches.push([name, groups, set]));
+      assert.deepEqual(dispatches[0], ['wwFoamMap', [64, 64, 1], 0]);
+      assert.equal(dispatches.length, 7);
+      assert.deepEqual(dispatches[1], ['wwFoamMip', [32, 32, 1], 0]);
+      assert.deepEqual(dispatches[6], ['wwFoamMip', [1, 1, 1], 5]);
     });
   });
 });
