@@ -21,7 +21,7 @@ import { mulberry32 } from '../math/random';
 import { add, approach, clamp, len, mul, norm as normVec, smooth01, type Vec3 } from '../math/vec3';
 import { Crown } from './clownShape';
 import { buildClownSpine, straightenClownBody, updateClownEyes } from './clownMotion';
-import { updateClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
+import { createClownPairedFins, updateClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
 import { aroundCrown, buildClownProbePoints, globeToSim, pickClownSpot, planClownSwim, summarizeClownWater } from './clownSpots';
 import { stepClownBehavior, steerClownMotion, type ClownState } from './clownSteer';
 
@@ -124,14 +124,7 @@ export class Clownfish implements Feeder {
     this.reach = 0.42 * this.LB;
     this.rand = mulberry32(seed);
     this.crown = crown;
-    const mk = (side: number, pectoral: boolean): PairedFin => ({
-      side, pectoral,
-      at: pectoral ? CLOWN_SHAPE.pectoralAt : CLOWN_SHAPE.pelvicAt,
-      length: pectoral ? CLOWN_SHAPE.pectoral : CLOWN_SHAPE.pelvic,
-      phase: this.rand() * 6.28, spread: 0.8, feather: 0.8,
-      span: [0, 0, 0], chord: [0, 0, 0], origin: [0, 0, 0], flex: 0,
-    });
-    this.paired = [mk(-1, true), mk(1, true), mk(-1, false), mk(1, false)];
+    this.paired = createClownPairedFins(this.rand);
     this.pickSpot(true);
     this.head = this.spotHead(IDENTITY);
     this.facing = this.spotFacing(IDENTITY);

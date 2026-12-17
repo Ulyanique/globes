@@ -32,7 +32,7 @@ import { encodeDensityPass } from './fluid/passes';
 import { GpuProfiler } from './fluid/profiler';
 import { encodeFluidReadback, startFluidReadback } from './fluid/readback';
 import { computeSeedPlan, fillHeight, type SeedDomain, type SeedPlan } from './fluid/seed';
-import { runFluidSubsteps } from './fluid/frame';
+import { computeFluidGridDims, runFluidSubsteps } from './fluid/frame';
 import { type SubstepContext } from './fluid/substep';
 import { createEmptyShadeTexture, createSimTextures } from './fluid/textures';
 
@@ -179,14 +179,15 @@ export class FluidSim {
     this.light = light;
     this.profiler = new GpuProfiler(device);
     this.gpuTimes = this.profiler.gpuTimes;
-    this.n = cfg.gridRes;
-    this.s = this.n + 1;
-    this.faceCount = this.s ** 3;
-    this.cellCount = this.n ** 3;
-    this.halfSize = (radius * this.n) / (this.n - 4); // two cells of margin per side
-    this.h = (2 * this.halfSize) / this.n;
-    this.renderN = this.n * cfg.renderScale;
-    this.renderVoxel = (2 * this.halfSize) / this.renderN;
+    const dims = computeFluidGridDims(cfg.gridRes, cfg.renderScale, radius);
+    this.n = dims.n;
+    this.s = dims.s;
+    this.faceCount = dims.faceCount;
+    this.cellCount = dims.cellCount;
+    this.halfSize = dims.halfSize;
+    this.h = dims.h;
+    this.renderN = dims.renderN;
+    this.renderVoxel = dims.renderVoxel;
     this.fill = cfg.fillFraction;
     this.restLevel = -radius + fillHeight(radius, this.fill);
     this.whitewater = new Foam(device, radius, cfg.gravity, this.h, cfg.particlesPerCell);

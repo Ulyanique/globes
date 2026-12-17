@@ -19,13 +19,10 @@
 import * as THREE from 'three/webgpu';
 import type { GlobeConfig } from '../config';
 import { advanceGlobeGlide, type Glide } from './globeGlide';
+import { attachGlobeInput, type GlobeInputBindings, type GlobeInputState } from './globeInput';
 import { placeGlobeCamera, stepGlobeSprings, updateFrameAccel, updateGlobeKinematics } from './globeRig';
 import {
-  canvasPointerPos,
   computeGlobeScreenRadius,
-  computeSpinDrag,
-  computeTiltDrag,
-  computeTouchSpread,
   projectGlobeOutline,
   projectWorldToScreen,
 } from './globeScreen';
@@ -71,13 +68,17 @@ export class GlobeController {
   private readonly centerAccel = new THREE.Vector3();
   private readonly pivot: THREE.Vector3;
 
-  private grabbing = false;
-  /** The hold turns the globe about its centre (Ctrl), rather than tilting it. */
-  private spinning = false;
-  private grabPointer = -1;
-  private readonly last = new THREE.Vector2();
-  private readonly touches = new Map<number, THREE.Vector2>();
-  private pinchDistance = 0;
+  private readonly inputState: GlobeInputState = {
+    grabbing: false,
+    spinning: false,
+    grabPointer: -1,
+    pinchDistance: 0,
+    last: new THREE.Vector2(),
+    touches: new Map<number, THREE.Vector2>(),
+  };
+  private readonly input: GlobeInputBindings;
+  private get grabbing(): boolean { return this.inputState.grabbing; }
+  private get spinning(): boolean { return this.inputState.spinning; }
 
   private distance = 6.6;
   private targetDistance = 6.6;
@@ -107,29 +108,37 @@ export class GlobeController {
     this.pivot = new THREE.Vector3(0, -cfg.pivotDepth, 0);
     this.updateKinematics(0);
     this.placeCamera();
-
-    canvas.addEventListener('pointerdown', this.onPointerDown);
-    canvas.addEventListener('pointermove', this.onPointerMove);
-    canvas.addEventListener('pointerup', this.onPointerUp);
-    canvas.addEventListener('pointercancel', this.onPointerUp);
-    canvas.addEventListener('wheel', this.onWheel, { passive: false });
-    canvas.addEventListener('contextmenu', this.onContextMenu);
+    const self = this;
+    this.input = attachGlobeInput(
+      {
+        canvas,
+        camera,
+        center: this.center,
+        pivot: this.pivot,
+        tmp: this.tmp,
+        tmp2: this.tmp2,
+        outerRadius: cfg.outerRadius,
+        maxTilt: cfg.maxTilt,
+        spinLead: SPIN_LEAD,
+        get zoomEnabled() { return self.zoomEnabled; },
+        getAngles: () => ({
+          theta: this.theta, lean: this.lean, twist: this.twist,
+          targetTheta: this.targetTheta, targetLean: this.targetLean, targetTwist: this.targetTwist,
+        }),
+        setTargets: (targetTheta, targetLean, targetTwist) => {
+          this.targetTheta = targetTheta;
+          this.targetLean = targetLean;
+          this.targetTwist = targetTwist;
+        },
+        zoomBy: (factor) => this.zoomBy(factor),
+      },
+      this.inputState,
+    );
   }
 
   dispose(): void {
-    this.endGrab();
-    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
-    this.canvas.removeEventListener('pointermove', this.onPointerMove);
-    this.canvas.removeEventListener('pointerup', this.onPointerUp);
-    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
-    this.canvas.removeEventListener('wheel', this.onWheel);
-    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
-    this.canvas.style.cursor = '';
+    this.input.dispose();
   }
-
-  private onContextMenu = (e: MouseEvent): void => {
-    e.preventDefault();
-  };
 
   /** Puts the globe at stage position x, and the camera at pan, at once (no motion felt). */
   placeAt(x: number, pan = 0): void {
@@ -333,10 +342,6 @@ export class GlobeController {
 
   // ------------------------------------------------------------ pointer input
 
-  private pointerPos(e: PointerEvent, out: THREE.Vector2): THREE.Vector2 {
-    return canvasPointerPos(this.canvas, e, out);
-  }
-
   /** Projects a world point to canvas CSS pixels (y down). */
   private toScreen(world: THREE.Vector3, out: THREE.Vector2): THREE.Vector2 {
     return projectWorldToScreen(world, this.camera, this.canvas, this.tmp, out);
@@ -345,111 +350,6 @@ export class GlobeController {
   private globeScreenRadius(centerPx: THREE.Vector2): number {
     return computeGlobeScreenRadius(this.center, centerPx, this.cfg.outerRadius, this.camera, this.canvas, this.tmp, this.tmp2);
   }
-
-  private overGlobe(p: THREE.Vector2): boolean {
-    const c = this.toScreen(this.center, new THREE.Vector2());
-    return p.distanceTo(c) <= this.globeScreenRadius(c) * 1.06;
-  }
-
-  private onPointerDown = (e: PointerEvent): void => {
-    const p = this.pointerPos(e, new THREE.Vector2());
-    if (e.pointerType === 'touch') {
-      this.touches.set(e.pointerId, p.clone());
-      if (this.touches.size === 2) {
-        this.endGrab();
-        this.pinchDistance = this.touchSpread();
-        return;
-      }
-    }
-    if (this.grabbing || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (!this.overGlobe(p)) return;
-
-    this.grabbing = true;
-    this.grabPointer = e.pointerId;
-    this.spinning = e.ctrlKey;
-    this.targetTheta = this.theta;
-    this.targetLean = this.lean;
-    this.targetTwist = this.twist;
-    this.last.copy(p);
-    this.canvas.setPointerCapture(e.pointerId);
-    this.canvas.style.cursor = 'grabbing';
-    e.preventDefault();
-  };
-
-  private onPointerMove = (e: PointerEvent): void => {
-    const p = this.pointerPos(e, new THREE.Vector2());
-
-    if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) {
-      this.touches.get(e.pointerId)!.copy(p);
-      if (this.touches.size === 2) {
-        const spread = this.touchSpread();
-        if (this.zoomEnabled && this.pinchDistance > 0 && spread > 0) this.zoomBy(this.pinchDistance / spread);
-        this.pinchDistance = spread;
-        return;
-      }
-    }
-
-    if (this.grabbing && e.pointerId === this.grabPointer) {
-      // (Ctrl pressed or let go mid-drag: the hold carries on the other way, from where it is.)
-      if (e.ctrlKey !== this.spinning) {
-        this.spinning = e.ctrlKey;
-        this.targetTheta = this.theta;
-        this.targetLean = this.lean;
-        this.targetTwist = this.twist;
-      }
-      if (this.spinning) {
-        const r = this.globeScreenRadius(this.toScreen(this.center, new THREE.Vector2()));
-        const next = computeSpinDrag(this.targetTwist, this.targetLean, this.twist, p.x - this.last.x, p.y - this.last.y, r, this.cfg.maxTilt, SPIN_LEAD);
-        this.targetTwist = next.targetTwist;
-        this.targetLean = next.targetLean;
-        this.last.copy(p);
-        return;
-      }
-      const pivot = this.toScreen(this.pivot, new THREE.Vector2());
-      const centerPx = this.toScreen(this.center, new THREE.Vector2());
-      this.targetTheta = computeTiltDrag(
-        this.targetTheta,
-        p.x,
-        p.y,
-        this.last.x,
-        this.last.y,
-        pivot.x,
-        pivot.y,
-        this.globeScreenRadius(centerPx),
-        this.cfg.maxTilt,
-      );
-      this.last.copy(p);
-      return;
-    }
-
-    if (e.pointerType === 'mouse') this.canvas.style.cursor = this.overGlobe(p) ? 'grab' : '';
-  };
-
-  private onPointerUp = (e: PointerEvent): void => {
-    this.touches.delete(e.pointerId);
-    if (this.touches.size < 2) this.pinchDistance = 0;
-    if (e.pointerId === this.grabPointer) this.endGrab();
-  };
-
-  private endGrab(): void {
-    if (!this.grabbing) return;
-    if (this.canvas.hasPointerCapture(this.grabPointer)) this.canvas.releasePointerCapture(this.grabPointer);
-    this.grabbing = false;
-    this.spinning = false;
-    this.grabPointer = -1;
-    this.canvas.style.cursor = '';
-  }
-
-  private touchSpread(): number {
-    return computeTouchSpread(this.touches);
-  }
-
-  private onWheel = (e: WheelEvent): void => {
-    if (!this.zoomEnabled) return;
-    e.preventDefault();
-    const scale = e.deltaMode === 1 ? 0.04 : e.deltaMode === 2 ? 0.8 : 0.0012;
-    this.zoomBy(Math.exp(e.deltaY * scale));
-  };
 
   private zoomBy(factor: number): void {
     this.targetDistance = THREE.MathUtils.clamp(this.targetDistance * factor, ZOOM_MIN, ZOOM_MAX);

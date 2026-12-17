@@ -43,6 +43,26 @@ export function computeFoamDimensions(
   return { m, share, binN, boilN, nBins: binN * binN + 1 };
 }
 
+/** Packs Foam buffer/texture allocation sizes for a given grid dimension pair. */
+export function foamResourceSizes(nBins: number, boilN: number) {
+  return {
+    foamCap: FOAM_CAP,
+    bubbleCap: BUBBLE_CAP,
+    boilCap: BOIL_CAP,
+    foamQueue: FOAM_QUEUE,
+    ctrlWords: CTRL_WORDS,
+    wWords: W_WORDS,
+    nBins,
+    boilN,
+    surfN: SURF_N,
+    aerationN: AERATION_N,
+    foamMapN: FOAM_MAP_N,
+    mips: MIPS,
+    foamPartW: FOAM_PART_W,
+    foamBinW: FOAM_BIN_W,
+  };
+}
+
 export const FOAM_PASS_DIMS = {
   surfN: SURF_N,
   foamQueue: FOAM_QUEUE,

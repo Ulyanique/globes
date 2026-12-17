@@ -1,6 +1,6 @@
 // Paired-fin dynamics, barbel trailing, pose texture packing, and baking box for Koi.
 
-import { KOI_FIELD, KOI_SPINE, KOI_TEXEL } from './koiWGSL';
+import { KOI_FIELD, KOI_SHAPE, KOI_SPINE, KOI_TEXEL } from './koiWGSL';
 import { add, approach, clamp, cross, dot, len, mul, norm, rotate, sub, type Vec3 } from '../math/vec3';
 import { fishBoxAxes, spineFrameAt, writeBoxFromAxes, writePairedFins, writeSpineCore } from './pose';
 
@@ -179,4 +179,36 @@ export function writeKoiPoseRow(
     }
   }
   writeBoxFromAxes(d, 0, axes, lo, hi, KOI_FIELD);
+}
+
+/** Creates the four paired fins (left/right pectoral and pelvic) with randomized initial phase. */
+export function createKoiPairedFins(rand: () => number): KoiPairedFin[] {
+  const mk = (side: number, at: readonly number[], length: number): KoiPairedFin => ({
+    side, at, length, spread: 0.6, feather: 0.9, droop: 0.3, flex: 0, flexV: 0, phase: rand() * 6.28,
+    span: [0, 0, 0], chord: [0, 0, 0], origin: [0, 0, 0], prevMid: null,
+  });
+  return [
+    mk(-1, KOI_SHAPE.pectoralAt, KOI_SHAPE.pectoral),
+    mk(1, KOI_SHAPE.pectoralAt, KOI_SHAPE.pectoral),
+    mk(-1, KOI_SHAPE.pelvicAt, KOI_SHAPE.pelvic),
+    mk(1, KOI_SHAPE.pelvicAt, KOI_SHAPE.pelvic),
+  ];
+}
+
+/** Advances dorsal, caudal, and anal fin posture and flutter phases for one frame. */
+export function stepKoiMedianFins(
+  state: string,
+  dt: number,
+  freq: number,
+  dorsal: { raise: number; phase: number },
+  caudal: { spread: number; phase: number },
+  anal: { raise: number },
+): void {
+  const hoverK = state === 'hover' ? 1 : 0;
+  const dorsalTarget = state === 'burst' ? 0.35 : state === 'escape' ? 0.5 : state === 'hover' ? 1 : 0.88;
+  dorsal.raise = approach(dorsal.raise, dorsalTarget, dt, 0.3);
+  dorsal.phase += 2 * Math.PI * (1.1 + 0.6 * hoverK) * dt;
+  caudal.spread = approach(caudal.spread, state === 'burst' || state === 'escape' ? 1 : state === 'glide' ? 0.55 : 0.8, dt, 0.25);
+  caudal.phase += 2 * Math.PI * (1.3 + freq) * dt;
+  anal.raise = approach(anal.raise, state === 'burst' ? 0.5 : 0.9, dt, 0.3);
 }

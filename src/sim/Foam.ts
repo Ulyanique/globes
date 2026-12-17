@@ -63,6 +63,7 @@ import {
   SURF_N,
   W_WORDS,
   computeFoamDimensions,
+  foamResourceSizes,
   readCtrlWords,
 } from './foamConstants';
 
@@ -122,23 +123,7 @@ export class Foam {
     this.boilChance = parseNonNegParam(q, 'boilrate', BOIL_CHANCE, 1);
     this.binN = dims.binN;
     this.boilN = dims.boilN;
-    const nBins = dims.nBins;
-    const res = createFoamResources(device, {
-      foamCap: FOAM_CAP,
-      bubbleCap: BUBBLE_CAP,
-      boilCap: BOIL_CAP,
-      foamQueue: FOAM_QUEUE,
-      ctrlWords: CTRL_WORDS,
-      wWords: W_WORDS,
-      nBins,
-      boilN: this.boilN,
-      surfN: SURF_N,
-      aerationN: AERATION_N,
-      foamMapN: FOAM_MAP_N,
-      mips: MIPS,
-      foamPartW: FOAM_PART_W,
-      foamBinW: FOAM_BIN_W,
-    });
+    const res = createFoamResources(device, foamResourceSizes(dims.nBins, this.boilN));
     this.queue = res.queue;
     this.ctrl = res.ctrl;
     this.buffers = res.buffers;

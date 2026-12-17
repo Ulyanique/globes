@@ -1,7 +1,7 @@
 // Pose, bounding-box, anemone-collision body, and paired-fin helpers for Clownfish.
 
 import { clownSection } from './clownShape';
-import { CLOWN_FIELD } from './clownWGSL';
+import { CLOWN_FIELD, CLOWN_SHAPE } from './clownWGSL';
 import { KOI_SPINE, KOI_TEX_WIDTH, KOI_TEXEL } from './koiWGSL';
 import { add, approach, clamp, dot, len, mul, norm, rotate, sub, type Vec3 } from '../math/vec3';
 import { fishBoxAxes, spineFrameAt, writeBoxFromAxes, writePairedFins, writeSpineCore } from './pose';
@@ -136,4 +136,22 @@ export function writeClownBody(
   }
   const c = mul(add(lo, hi), 0.5);
   out.set([c[0], c[1], c[2], 0.5 * len(sub(hi, lo)) + maxH], o + 4 * (FISH_TEXELS - 1));
+}
+
+/** Creates the four clownfish paired fins (left/right pectoral and pelvic). */
+export function createClownPairedFins(rand: () => number): ClownPairedFin[] {
+  const mk = (side: number, pectoral: boolean): ClownPairedFin => ({
+    side,
+    pectoral,
+    at: pectoral ? CLOWN_SHAPE.pectoralAt : CLOWN_SHAPE.pelvicAt,
+    length: pectoral ? CLOWN_SHAPE.pectoral : CLOWN_SHAPE.pelvic,
+    phase: rand() * 6.28,
+    spread: 0.8,
+    feather: 0.8,
+    span: [0, 0, 0],
+    chord: [0, 0, 0],
+    origin: [0, 0, 0],
+    flex: 0,
+  });
+  return [mk(-1, true), mk(1, true), mk(-1, false), mk(1, false)];
 }

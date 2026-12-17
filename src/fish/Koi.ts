@@ -25,7 +25,7 @@ import type { Feeder, FoodAim } from './FishFood';
 import { mulberry32 } from '../math/random';
 import { add, approach, clamp, len, mul, norm, sub, type Vec3 } from '../math/vec3';
 import { buildKoiSpine, koiHalfThickness, pickKoiTarget } from './koiMotion';
-import { updateKoiBarbels, updateKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
+import { createKoiPairedFins, stepKoiMedianFins, updateKoiBarbels, updateKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
 import {
   advanceKoiChain,
   buildKoiProbePoints,
@@ -141,16 +141,7 @@ export class Koi implements Feeder {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
 
-    const mk = (side: number, at: readonly number[], length: number): PairedFin => ({
-      side, at, length, spread: 0.6, feather: 0.9, droop: 0.3, flex: 0, flexV: 0, phase: this.rand() * 6.28,
-      span: [0, 0, 0], chord: [0, 0, 0], origin: [0, 0, 0], prevMid: null,
-    });
-    this.paired = [
-      mk(-1, KOI_SHAPE.pectoralAt, KOI_SHAPE.pectoral),
-      mk(1, KOI_SHAPE.pectoralAt, KOI_SHAPE.pectoral),
-      mk(-1, KOI_SHAPE.pelvicAt, KOI_SHAPE.pelvic),
-      mk(1, KOI_SHAPE.pelvicAt, KOI_SHAPE.pelvic),
-    ];
+    this.paired = createKoiPairedFins(this.rand);
 
     // Start mid-water, heading across the globe.
     const y = 0.5 * (env.sandLevel + env.level);
@@ -398,15 +389,7 @@ export class Koi implements Feeder {
     void env;
     const st = this.state;
     const TL = this.TL;
-    const hoverK = st === 'hover' ? 1 : 0;
-
-    // Dorsal, tail and anal fins.
-    const dorsalTarget = st === 'burst' ? 0.35 : st === 'escape' ? 0.5 : st === 'hover' ? 1 : 0.88;
-    this.dorsal.raise = approach(this.dorsal.raise, dorsalTarget, dt, 0.3);
-    this.dorsal.phase += 2 * Math.PI * (1.1 + 0.6 * hoverK) * dt;
-    this.caudal.spread = approach(this.caudal.spread, st === 'burst' || st === 'escape' ? 1 : st === 'glide' ? 0.55 : 0.8, dt, 0.25);
-    this.caudal.phase += 2 * Math.PI * (1.3 + this.freq) * dt;
-    this.anal.raise = approach(this.anal.raise, st === 'burst' ? 0.5 : 0.9, dt, 0.3);
+    stepKoiMedianFins(st, dt, this.freq, this.dorsal, this.caudal, this.anal);
 
     updateKoiPairedFins(this.paired, this.spine, this.up, TL, this.LB, dt, st, this.time, this.speed, this.yawRate, this.activity);
     const barbels = updateKoiBarbels(this.spine, this.up, TL, this.LB, dt, this.barbelTips);

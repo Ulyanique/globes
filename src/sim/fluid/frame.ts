@@ -104,3 +104,32 @@ export function runFluidSubsteps(s: SubstepLoopInput): SubstepLoopState {
   }
   return { prevDt, cur, sorted, drift };
 }
+
+export interface FluidGridDims {
+  n: number;
+  s: number;
+  faceCount: number;
+  cellCount: number;
+  halfSize: number;
+  h: number;
+  renderN: number;
+  renderVoxel: number;
+}
+
+/** Computes simulation grid counts, domain half-size, cell size, and render volume resolution. */
+export function computeFluidGridDims(gridRes: number, renderScale: number, radius: number): FluidGridDims {
+  const n = gridRes;
+  const s = n + 1;
+  const halfSize = (radius * n) / (n - 4);
+  const renderN = n * renderScale;
+  return {
+    n,
+    s,
+    faceCount: s ** 3,
+    cellCount: n ** 3,
+    halfSize,
+    h: (2 * halfSize) / n,
+    renderN,
+    renderVoxel: (2 * halfSize) / renderN,
+  };
+}
