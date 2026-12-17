@@ -91,7 +91,7 @@ describe('GlobeController', () => {
   it('globeScreen and globeGlide handle projections, touch spread, and glide curves', async () => {
     await withVite(async (load) => {
       const THREE = await load('three/webgpu');
-      const { canvasPointerPos, computeGlobeScreenRadius, computeTouchSpread, projectGlobeOutline, projectWorldToScreen } = await load('/src/interaction/globeScreen.ts');
+      const { canvasPointerPos, computeGlobeScreenRadius, computeSpinDrag, computeTiltDrag, computeTouchSpread, projectGlobeOutline, projectWorldToScreen } = await load('/src/interaction/globeScreen.ts');
       const { advanceGlobeGlide, minimumJerk, minimumJerkRate } = await load('/src/interaction/globeGlide.ts');
 
       const canvas = { getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }) };
@@ -152,6 +152,14 @@ describe('GlobeController', () => {
       assert.ok(Math.abs(centered.rx - centered.ry) < 1e-2, 'centered sphere projects as a circle');
       const offset = projectGlobeOutline(new THREE.Vector3(2, 0, 0), 1, camera, canvas, fallback);
       assert.ok(offset.rx > offset.ry, 'off-axis sphere stretches radially under perspective');
+
+      const spin = computeSpinDrag(0, 0.9, 0, 500, 500, 100, 1.0, 1.2);
+      assert.equal(spin.targetTwist, 1.2, 'spin drag clamps twist lead');
+      assert.equal(spin.targetLean, 1.0, 'spin drag clamps lean to maxTilt');
+      const tilt = computeTiltDrag(0, 100, 0, 100, 10, 0, 0, 100, 0.8);
+      assert.ok(tilt > 0 && tilt <= 0.8, 'dragging upward on +x side tilts counter-clockwise');
+      const tiltClamped = computeTiltDrag(0.75, 100, -100, 100, 100, 0, 0, 100, 0.8);
+      assert.equal(tiltClamped, 0.8, 'tilt drag clamps to maxTilt');
     });
   });
 });

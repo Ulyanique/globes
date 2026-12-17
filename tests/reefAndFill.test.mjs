@@ -32,3 +32,31 @@ describe('fillHeight', () => {
     });
   });
 });
+
+describe('kelpGeometry', () => {
+  it('lays out plants inside the bed and generates blade specs with a tip blade', async () => {
+    await withVite(async (load) => {
+      const { BLADE_ROWS, bladeRowWidth, bladeShape, generateFrondBlades, plantsOf } = await load('/src/kelp/kelpGeometry.ts');
+      const { mulberry32 } = await load('/src/math/random.ts');
+
+      assert.equal(bladeShape(0, 0.3, 0.2), 0.2);
+      assert.equal(bladeShape(0.3, 0.3, 0.2), 1);
+      assert.ok(bladeShape(1, 0.3, 0.2) < 1e-6);
+      assert.ok(bladeRowWidth(BLADE_ROWS - 1, 0.3, 0.2) >= 0.12 * 1.04);
+
+      const rand = mulberry32(11);
+      const bed = 0.85;
+      const plants = plantsOf(rand, bed);
+      assert.ok(plants.length > 0);
+      assert.ok(plants.every((p) => p.fronds.length > 0 && Math.hypot(p.x, p.z) < bed));
+
+      const links = Array.from({ length: 40 }, (_, i) => (i === 0 ? 0 : 0.03));
+      const blades = generateFrondBlades(2, links, 1.17, 40, mulberry32(42));
+      assert.ok(blades.length >= 2);
+      assert.ok(blades.every((b) => b.frond === 2 && b.attach >= 1 && b.attach <= 39));
+      const tip = blades[blades.length - 1];
+      assert.equal(tip.attach, 39);
+      assert.equal(tip.bladders, 0);
+    });
+  });
+});

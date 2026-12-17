@@ -94,4 +94,56 @@ describe('Foam/Splash query parsing', () => {
       assert.deepEqual(dispatches[6], ['wwFoamMip', [1, 1, 1], 5]);
     });
   });
+
+  it('splashParams packs uniforms, keeps kernel table intact, and parses stats offsets', async () => {
+    await withVite(async (load) => {
+      const { SPLASH_KERNEL_ENTRIES, parseSplashStats, writeSplashUniform } = await load('/src/sim/splashParams.ts');
+      assert.equal(SPLASH_KERNEL_ENTRIES.length, 11);
+      assert.ok(SPLASH_KERNEL_ENTRIES.some(([name]) => name === 'spCommit'));
+
+      const buf = new ArrayBuffer(28 * 4);
+      writeSplashUniform(buf, {
+        dt: 1 / 60,
+        time: 5000.25,
+        frame: 9,
+        cur: 1,
+        bubbleCap: 1000,
+        sprayCap: 2000,
+        dropCap: 3000,
+        foamQueue: 4000,
+        splashGrid: 32,
+        radius: 0.5,
+        dropMapN: 256,
+        wetN: 128,
+        dropRow: 64,
+        gravity: 9.81,
+        capillaryLength: 0.0027,
+        bubbleK: [1, 2, 3, 4],
+        wetK: [5, 6, 7, 8],
+        dropK: [9, 10, 11, 12],
+      });
+      const f = new Float32Array(buf);
+      const u = new Uint32Array(buf);
+      assert.equal(f[1], 5000.25 % 4096);
+      assert.equal(u[2], 9);
+      assert.equal(u[3], 1);
+      assert.equal(u[4], 1000);
+      assert.equal(u[6], 3000);
+      assert.equal(f[9], (2 * 0.5) / 32);
+      assert.equal(f[16], 1);
+      assert.equal(f[20], 5);
+      assert.equal(f[27], 12);
+
+      const ctrl = new Uint32Array(24);
+      ctrl[1] = 10;
+      ctrl[3] = 20;
+      ctrl[5] = 30;
+      ctrl[21] = 40;
+      const stats = parseSplashStats(ctrl, 1);
+      assert.equal(stats.bubbles, 10);
+      assert.equal(stats.spray, 20);
+      assert.equal(stats.drops, 30);
+      assert.equal(stats.linesBeaded, 40);
+    });
+  });
 });
