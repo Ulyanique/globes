@@ -23,7 +23,7 @@ import { KOI_SHAPE, KOI_SPINE, KOI_TEX_WIDTH } from './koiWGSL';
 import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
-import { add, approach, clamp, dot, len, mul, norm, sub, wrap, type Vec3 } from '../math/vec3';
+import { add, approach, clamp, len, mul, norm, sub, type Vec3 } from '../math/vec3';
 import { buildKoiSpine, koiHalfThickness, pickKoiTarget } from './koiMotion';
 import { updateKoiBarbels, updateKoiPairedFins, writeKoiPoseRow, type KoiPairedFin } from './koiPack';
 import {
@@ -33,6 +33,7 @@ import {
   koiFreeDistance,
   summarizeKoiSense,
 } from './koiSense';
+import { stepKoiSteering, type KoiState } from './koiSteer';
 
 export type { Vec3 };
 
@@ -66,7 +67,7 @@ export interface KoiEnv {
 export const KOI_PROBES = 16;
 const BODY_PROBES = [1, 3, 5, 7, 10, 13];
 
-type State = 'cruise' | 'glide' | 'hover' | 'burst' | 'escape' | 'feed';
+type State = KoiState;
 
 type PairedFin = KoiPairedFin;
 
@@ -258,62 +259,39 @@ export class Koi implements Feeder {
     const urgency = clamp(len(avoid) / 1.5, 0, 1);
     want = norm(add(want, avoid));
 
-    // --- steering: the head turns with limited angular acceleration (smooth arcs) ----------
-    const wantYaw = Math.atan2(want[2], want[0]);
-    let wantPitch = clamp(Math.asin(clamp(want[1], -1, 1)), -0.6, 0.6);
-    if (airAbove > 0.05) wantPitch = Math.min(wantPitch, -0.35); // never nose up into the air
-    const yawErr = wrap(wantYaw - this.yaw);
-    const feeding = this.state === 'feed';
-    const minRadius = this.state === 'burst' ? 0.1 * TL : this.state === 'escape' ? 0.22 * TL : feeding ? 0.16 * TL : (0.38 - 0.16 * urgency) * TL;
-    const maxRate = Math.min(this.state === 'burst' ? 7 : this.state === 'escape' ? 3.5 : feeding ? 2.8 : 1.5 + 1.5 * urgency, Math.max(0.5, (this.speed + 0.04 * TL) / minRadius));
-    const gain = this.state === 'burst' ? 6 : this.state === 'escape' ? 3 : feeding ? 2.6 : 1.4 + 1.6 * urgency;
-    const angAcc = this.state === 'burst' ? 45 : this.state === 'escape' ? 10 : feeding ? 8 : 1.8 + 6 * urgency;
-    const rateTarget = clamp(yawErr * gain, -maxRate, maxRate);
-    this.yawRate += clamp(rateTarget - this.yawRate, -angAcc * dt, angAcc * dt);
-    this.yaw = wrap(this.yaw + this.yawRate * dt);
-    const urgentPitch = this.state === 'escape' ? 1 : urgency;
-    const pitchMax = 0.7 + 1.1 * urgentPitch;
-    const pitchAcc = 2.2 + 6 * urgentPitch;
-    const pitchRateTarget = clamp((wantPitch - this.pitch) * (1.4 + 1.6 * urgentPitch), -pitchMax, pitchMax);
-    this.pitchRate += clamp(pitchRateTarget - this.pitchRate, -pitchAcc * dt, pitchAcc * dt);
-    this.pitch = clamp(this.pitch + this.pitchRate * dt, -0.65, 0.65);
-    // Bank a little into turns: a signed lean (positive = towards the fish's right) that eases
-    // through zero when a turn reverses, never flipping sides.
-    const bank = clamp(0.5 * this.yawRate * Math.min(this.speed / (0.5 * TL), 1.5), -0.3, 0.3);
-    this.roll = approach(this.roll, bank, dt, 0.3);
-
-    // --- speed, thrust and the tail beat ---------------------------------------------------
-    const cruise = 0.5 * TL;
-    let vTarget = 0;
-    switch (this.state) {
-      case 'cruise': vTarget = (0.42 + 0.14 * Math.sin(this.time * 0.37)) * TL; break;
-      case 'glide': vTarget = 0; break;
-      case 'hover': vTarget = 0.06 * TL; break;
-      case 'burst': vTarget = 1.45 * TL; break;
-      case 'escape': vTarget = 1.25 * TL; break;
-      case 'feed': {
-        // Eager, then slowing as it comes up to it (so it does not overshoot and circle).
-        const d = this.food ? len(sub(this.foodPoint(), head)) : 0;
-        const ahead = this.food ? dot(norm(sub(this.foodPoint(), head)), h) : 1;
-        vTarget = clamp(0.9 * d, 0.1 * TL, 0.85 * TL) * (0.45 + 0.55 * clamp(ahead, 0, 1));
-        break;
-      }
-    }
-    // Coasting: drag grows with speed (mostly pressure drag), so a dart's speed bleeds off
-    // quickly and a slow glide carries on for a while.
-    if (this.state === 'glide') this.speed *= Math.exp(-dt * (0.55 + 0.9 * this.speed / TL));
-    else {
-      const fast = this.state === 'burst' || this.state === 'escape';
-      this.speed = approach(this.speed, vTarget, dt, vTarget > this.speed ? (fast ? 0.12 : 0.7) : this.state === 'hover' ? 0.6 : 1.1);
-    }
-    this.speed = Math.max(this.speed, 0.05 * TL);
-    const actTarget =
-      this.state === 'glide' ? 0 : this.state === 'hover' ? 0.07 : clamp((0.22 * this.speed) / cruise + (0.9 * Math.max(vTarget - this.speed, 0)) / cruise, 0, 1);
-    this.activity = approach(this.activity, actTarget, dt, 0.2);
-    this.freq = approach(this.freq, 0.4 + (0.9 * this.speed) / TL + 1.8 * this.activity, dt, 0.25);
-    this.phase += 2 * Math.PI * this.freq * dt;
-    // Tail-tip amplitude: ~0.05 body lengths cruising, ~0.11 in a dart, fading in a glide.
-    this.amp = approach(this.amp, TL * (this.state === 'glide' ? 0.012 : 0.035 + 0.075 * this.activity), dt, this.state === 'glide' ? 0.5 : 0.2);
+    // --- steering, banking, speed/drag, and tail beat ------------------------------------
+    const steered = stepKoiSteering({
+      dt,
+      time: this.time,
+      state: this.state,
+      tl: TL,
+      head,
+      heading: h,
+      want,
+      urgency,
+      airAbove,
+      foodPoint: this.food ? this.foodPoint() : null,
+      yaw: this.yaw,
+      yawRate: this.yawRate,
+      pitch: this.pitch,
+      pitchRate: this.pitchRate,
+      roll: this.roll,
+      speed: this.speed,
+      activity: this.activity,
+      freq: this.freq,
+      phase: this.phase,
+      amp: this.amp,
+    });
+    this.yaw = steered.yaw;
+    this.yawRate = steered.yawRate;
+    this.pitch = steered.pitch;
+    this.pitchRate = steered.pitchRate;
+    this.roll = steered.roll;
+    this.speed = steered.speed;
+    this.activity = steered.activity;
+    this.freq = steered.freq;
+    this.phase = steered.phase;
+    this.amp = steered.amp;
 
     // --- carried by the water (neutral buoyancy); falls when out of it ----------------------
     // Its inertia (and the water it drags along with it) makes it lag the flow by ~0.9 s, and

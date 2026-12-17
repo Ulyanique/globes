@@ -18,11 +18,12 @@ import { CLOWN_SHAPE } from './clownWGSL';
 import type { Feeder, FoodAim } from './FishFood';
 
 import { mulberry32 } from '../math/random';
-import { add, approach, clamp, cross, dot, len, mul, norm as normVec, rotate, smooth01, sub, type Vec3 } from '../math/vec3';
+import { add, approach, clamp, len, mul, norm as normVec, smooth01, sub, type Vec3 } from '../math/vec3';
 import { Crown } from './clownShape';
 import { buildClownSpine, straightenClownBody, updateClownEyes } from './clownMotion';
 import { updateClownPairedFins, writeClownBody, writeClownPoseRow, type ClownPairedFin } from './clownPack';
 import { aroundCrown, buildClownProbePoints, globeToSim, pickClownSpot, planClownSwim, summarizeClownWater } from './clownSpots';
+import { steerClownMotion, type ClownState } from './clownSteer';
 
 export { Crown, type Vec3 };
 
@@ -43,7 +44,7 @@ export interface ReefFishEnv {
 /** Probes of the water per fish (they follow the koi's 16 in FluidSim's list). */
 export const CLOWN_PROBES = 16;
 
-type State = 'peek' | 'shift' | 'venture' | 'return' | 'hide' | 'feed';
+type State = ClownState;
 
 const norm = (a: Vec3, fallback: Vec3 = [1, 0, 0]): Vec3 => normVec(a, fallback);
 
@@ -354,62 +355,35 @@ export class Clownfish implements Feeder {
       speed = 0.45 * TL;
       accel = 1.5 * TL;
     }
-    const to = sub(want, this.head);
-    const dist = len(to);
-    // Arrive: slow down into the place (a critically damped approach).
-    const arrive = Math.min(speed, dist * (nestled ? 3.2 : this.state === 'feed' ? 3 : 2.2));
-    let vWant = mul(norm(to, this.facing), arrive);
-    // Keep clear of the partner.
-    if (this.partner) {
-      const away = sub(this.head, this.partner.head);
-      const d = len(away);
-      const clear = 0.55 * (this.TL + this.partner.TL);
-      if (d < clear) vWant = add(vWant, mul(norm(away), ((clear - d) / clear) * 0.6 * TL));
-    }
-    const dv = sub(vWant, this.vel);
-    const dl = len(dv);
-    this.vel = add(this.vel, dl > accel * dt ? mul(dv, (accel * dt) / dl) : dv);
-    // Out in the water, the water carries it a little; nestled, it holds on.
-    const drift = nestled ? 0 : 0.35;
-    this.head = add(this.head, mul(add(this.vel, mul(water, drift)), dt));
-    // Never out of the water (it would fall back in): head down if the air is above.
-    if (airAbove > 0) this.head[1] -= airAbove * 0.3 * dt;
-
-    // --- which way it faces -----------------------------------------------------------------------
-    const sp = len(this.vel);
-    const moving = smooth01((sp / TL - 0.35) / 0.6);
-    let faceWant = norm(add(mul(this.spotFacing(m), (1 - moving) * (nestled ? 1 : 0.3)), mul(norm(this.vel, this.facing), moving + (nestled ? 0 : 0.7) * (1 - moving))), this.facing);
-    // Coming up to food, it looks at it (noses down to one that has settled).
-    if (this.state === 'feed' && this.food) {
-      const to = sub(this.food.pos, this.head);
-      const near = 1 - smooth01((len(to) - 0.6 * TL) / (0.8 * TL));
-      if (near > 0) faceWant = norm(add(mul(faceWant, 1 - near), mul(norm(to, this.facing), near)), this.facing);
-    }
-    // (Never steeper than MAX_PITCH: rising out of the crown it angles up, it does not stand on
-    // its tail.)
-    const flat = Math.hypot(faceWant[0], faceWant[2]);
-    if (Math.abs(faceWant[1]) > Math.sin(MAX_PITCH) || flat < 1e-6) {
-      const k = Math.cos(MAX_PITCH) / Math.max(flat, 1e-6);
-      faceWant = flat < 1e-6 ? this.facing : norm([faceWant[0] * k, Math.sign(faceWant[1]) * Math.sin(MAX_PITCH), faceWant[2] * k]);
-    }
-    // (Turns quickly when darting, gently when hovering.)
-    const maxTurn = this.state === 'return' || this.state === 'hide' ? 7 : this.state === 'feed' ? 4.5 : 2.6;
-    const c = clamp(dot(this.facing, faceWant), -1, 1);
-    const ang = Math.acos(c);
-    const axis = norm(cross(this.facing, faceWant), this.up);
-    const rateWant = Math.min(ang * 4, maxTurn);
-    const prevFacing = this.facing;
-    if (ang > 1e-4) this.facing = norm(rotate(this.facing, axis, Math.min(ang, rateWant * dt)));
-    // It turns about its middle: the head swings out round it (and eases back to where the fish
-    // is held, slowly enough not to be seen).
-    this.swing = add(mul(this.swing, Math.exp(-dt / SWING_EASE)), mul(sub(this.facing, prevFacing), SWING_PIVOT * TL));
-    // The turn rate about its up (for the bend of the body), smoothed.
-    const yawStep = Math.atan2(dot(cross(prevFacing, this.facing), this.up), dot(prevFacing, this.facing));
-    this.turnRate = approach(this.turnRate, yawStep / dt, dt, 0.12);
-    // Upright (a slight bank into turns).
-    const right = norm(cross(this.facing, [0, 1, 0]), [1, 0, 0]);
-    this.roll = approach(this.roll, clamp(ROLL * 0.25 * this.turnRate * Math.min(sp / TL, 1.5), -ROLL * 0.35, ROLL * 0.35), dt, 0.25);
-    this.up = norm(rotate(cross(right, this.facing), this.facing, this.roll));
+    const steered = steerClownMotion({
+      dt,
+      state: this.state,
+      nestled,
+      tl: TL,
+      head: this.head,
+      vel: this.vel,
+      facing: this.facing,
+      up: this.up,
+      swing: this.swing,
+      turnRate: this.turnRate,
+      roll: this.roll,
+      want,
+      spotFacing: this.spotFacing(m),
+      speed,
+      accel,
+      water,
+      airAbove,
+      partner: this.partner ? { head: this.partner.head, tl: this.partner.TL } : null,
+      foodPos: this.food ? this.food.pos : null,
+    });
+    this.head = steered.head;
+    this.vel = steered.vel;
+    this.facing = steered.facing;
+    this.up = steered.up;
+    this.swing = steered.swing;
+    this.turnRate = steered.turnRate;
+    this.roll = steered.roll;
+    const sp = steered.speed;
 
     // --- the swimming: a quick, wriggling tail beat; rowing pectorals ----------------------------
     const effort = clamp(sp / (1.5 * TL), 0, 1.6);
@@ -497,11 +471,3 @@ const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const RUSH = 0.22;
 /** How far a peeking fish's snout stands out of the crown (its head and eye clear of the tips). */
 const PEEK = 0.03;
-/** Clownfish swim close to level: how steeply one ever points up or down (rad). */
-const MAX_PITCH = 0.62;
-/** How much of the full bank into a turn they lean (a little: they keep nearly upright). */
-const ROLL = 0.4;
-/** Where along it (of its length, from the snout) the fish turns about, and how slowly (s) the
- *  head's swing out round it eases back. */
-const SWING_PIVOT = 0.28;
-const SWING_EASE = 0.9;
