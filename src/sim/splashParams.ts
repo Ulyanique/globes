@@ -79,3 +79,49 @@ export function parseSplashStats(c: Uint32Array, next: number): Record<string, n
     linesBeaded: c[21],
   };
 }
+
+export interface SplashPassDims {
+  foamQueue: number;
+  bubbleCap: number;
+  sprayCap: number;
+  dropCap: number;
+  wetN: number;
+  dropMapN: number;
+  splashGrid: number;
+}
+
+/** Encodes the splash bubble, spray, wet-glass, drop, and binning compute pass. */
+export function encodeSplashPasses(
+  pass: GPUComputePassEncoder,
+  d: SplashPassDims,
+  run: (pass: GPUComputePassEncoder, name: string, groups: [number, number, number]) => void,
+): void {
+  const g = (n: number, w = 256): [number, number, number] => [Math.ceil(n / w), 1, 1];
+  run(pass, 'spSpawn', g(d.foamQueue, 64));
+  run(pass, 'spBubbles', g(d.bubbleCap));
+  run(pass, 'spSpray', g(d.sprayCap));
+  const wg = Math.ceil(d.wetN / 8);
+  run(pass, 'spWet', [wg, wg, 1]);
+  run(pass, 'spDrops', g(d.dropCap));
+  run(pass, 'spDropMap', g(d.dropCap, 64));
+  run(pass, 'spDropMerge', g(d.dropCap, 64));
+  const mg = Math.ceil(d.dropMapN / 8);
+  run(pass, 'spMapResolve', [mg, mg, 1]);
+  run(pass, 'spBin', g(d.bubbleCap + d.sprayCap));
+  const cg = Math.ceil(d.splashGrid / 4);
+  run(pass, 'spBinCount', [cg, cg, cg]);
+  run(pass, 'spCommit', [1, 1, 1]);
+}
+
+/** Encodes the splash clear pass that empties the drop map and binning grid. */
+export function encodeSplashClear(
+  pass: GPUComputePassEncoder,
+  dropMapN: number,
+  splashGrid: number,
+  run: (pass: GPUComputePassEncoder, name: string, groups: [number, number, number]) => void,
+): void {
+  const mg = Math.ceil(dropMapN / 8);
+  run(pass, 'spMapResolve', [mg, mg, 1]);
+  const cg = Math.ceil(splashGrid / 4);
+  run(pass, 'spBinCount', [cg, cg, cg]);
+}

@@ -100,3 +100,14 @@ export function createSimTextures(
     sandSampler,
   };
 }
+
+/** Creates the 1x1x1 rgba16float stand-in texture used when no kelp forest is bound. */
+export function createEmptyShadeTexture(device: GPUDevice): GPUTexture {
+  return device.createTexture({
+    label: 'no kelp',
+    dimension: '3d',
+    size: [1, 1, 1],
+    format: 'rgba16float',
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  });
+}

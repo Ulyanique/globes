@@ -18,7 +18,14 @@ import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import splashWGSL from './shaders/splash.wgsl?raw';
 import { FOAM_QUEUE } from './Foam';
-import { SPLASH_KERNEL_ENTRIES, parseSplashStats, writeSplashUniform } from './splashParams';
+import { createSplashResources } from './splashBuffers';
+import {
+  SPLASH_KERNEL_ENTRIES,
+  encodeSplashClear,
+  encodeSplashPasses,
+  parseSplashStats,
+  writeSplashUniform,
+} from './splashParams';
 import { applyCsvParams, parseCsvParams } from './query';
 
 /** The pools' room (each has two halves: this frame's and the next's). */
@@ -102,33 +109,24 @@ export class Splash {
     const dropsRaw = q.get('drops');
     applyCsvParams(this.wetK, dropsRaw, 0, 0, 3);
     applyCsvParams(this.dropK, dropsRaw, 0, 3, 3);
-    const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const make = (label: string, size: number) => device.createBuffer({ label, size: Math.max(16, size), usage: STORAGE });
-    this.ctrl = make('splash counts', CTRL_WORDS * 4);
-    this.buffers = {
-      bubbles: make('bubbles', 2 * BUBBLE_CAP * 32),
-      spray: make('spray', 2 * SPRAY_CAP * 32),
-      drops: make('drops', 2 * DROP_CAP * 32),
-      gain: make('drops run together', DROP_CAP * 16),
-      wet: make('wet glass', WET_N * WET_N * 4),
-      dropMap: make('drop map', DROP_MAP_N * DROP_MAP_N * (1 + MAP_K) * 4),
-      bins: make('splash bins', (SPLASH_GRID ** 3 + 12) * 4),
-    };
-    this.uniform = device.createBuffer({ label: 'splash params', size: S_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const TEX = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
-    this.grid = device.createTexture({
-      label: 'splash grid',
-      dimension: '3d',
-      size: [SPLASH_GRID * (SPLASH_K + 1) + 4, SPLASH_GRID, SPLASH_GRID],
-      format: 'rgba32float',
-      usage: TEX,
+    const res = createSplashResources(device, {
+      ctrlWords: CTRL_WORDS,
+      sWords: S_WORDS,
+      bubbleCap: BUBBLE_CAP,
+      sprayCap: SPRAY_CAP,
+      dropCap: DROP_CAP,
+      wetN: WET_N,
+      dropMapN: DROP_MAP_N,
+      mapK: MAP_K,
+      splashGrid: SPLASH_GRID,
+      splashK: SPLASH_K,
+      dropRow: DROP_ROW,
     });
-    this.drops = device.createTexture({
-      label: 'drops on the glass',
-      size: [DROP_MAP_N, DROP_MAP_N + (2 * DROP_CAP) / DROP_ROW],
-      format: 'rgba32float',
-      usage: TEX,
-    });
+    this.ctrl = res.ctrl;
+    this.buffers = res.buffers;
+    this.uniform = res.uniform;
+    this.grid = res.grid;
+    this.drops = res.drops;
   }
 
   /** The kernels, bound to the water's: its parameters, its grid's velocities (projected, and
@@ -219,24 +217,22 @@ export class Splash {
     this.cur = this.frame & 1;
     this.writeUniform(dt, time);
     const b = this.buffers;
-    const g = (n: number, w = 256): [number, number, number] => [Math.ceil(n / w), 1, 1];
     enc.clearBuffer(b.dropMap, 0, DROP_MAP_N * DROP_MAP_N * 4);
     enc.clearBuffer(b.bins);
     const pass = beginPass(enc, 'splash');
-    this.run(pass, 'spSpawn', g(FOAM_QUEUE, 64));
-    this.run(pass, 'spBubbles', g(BUBBLE_CAP));
-    this.run(pass, 'spSpray', g(SPRAY_CAP));
-    const wg = Math.ceil(WET_N / 8);
-    this.run(pass, 'spWet', [wg, wg, 1]);
-    this.run(pass, 'spDrops', g(DROP_CAP));
-    this.run(pass, 'spDropMap', g(DROP_CAP, 64));
-    this.run(pass, 'spDropMerge', g(DROP_CAP, 64));
-    const mg = Math.ceil(DROP_MAP_N / 8);
-    this.run(pass, 'spMapResolve', [mg, mg, 1]);
-    this.run(pass, 'spBin', g(BUBBLE_CAP + SPRAY_CAP));
-    const cg = Math.ceil(SPLASH_GRID / 4);
-    this.run(pass, 'spBinCount', [cg, cg, cg]);
-    this.run(pass, 'spCommit', [1, 1, 1]);
+    encodeSplashPasses(
+      pass,
+      {
+        foamQueue: FOAM_QUEUE,
+        bubbleCap: BUBBLE_CAP,
+        sprayCap: SPRAY_CAP,
+        dropCap: DROP_CAP,
+        wetN: WET_N,
+        dropMapN: DROP_MAP_N,
+        splashGrid: SPLASH_GRID,
+      },
+      (p, name, groups) => this.run(p, name, groups),
+    );
     pass.end();
   }
 
@@ -252,10 +248,7 @@ export class Splash {
     if (!this.kernels) return;
     this.writeUniform(0, 0);
     const pass = enc.beginComputePass({ label: 'splash clear' });
-    const mg = Math.ceil(DROP_MAP_N / 8);
-    this.run(pass, 'spMapResolve', [mg, mg, 1]);
-    const cg = Math.ceil(SPLASH_GRID / 4);
-    this.run(pass, 'spBinCount', [cg, cg, cg]);
+    encodeSplashClear(pass, DROP_MAP_N, SPLASH_GRID, (p, name, groups) => this.run(p, name, groups));
     pass.end();
   }
 

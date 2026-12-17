@@ -38,7 +38,7 @@ import {
   encodeSandAndContainer,
   type SubstepContext,
 } from './fluid/substep';
-import { createSimTextures } from './fluid/textures';
+import { createEmptyShadeTexture, createSimTextures } from './fluid/textures';
 
 export { fillHeight, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 };
 
@@ -533,13 +533,7 @@ export class FluidSim {
   /** What the photon tracer reads for the kelp's shadow (a 1-voxel stand-in without a forest). */
   private kelpShadeView(): GPUTextureView {
     if (this.kelp) return this.kelp.shadeTexture.createView();
-    this.emptyShadeTex ??= this.device.createTexture({
-      label: 'no kelp',
-      dimension: '3d',
-      size: [1, 1, 1],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
+    this.emptyShadeTex ??= createEmptyShadeTexture(this.device);
     return this.emptyShadeTex.createView();
   }
 

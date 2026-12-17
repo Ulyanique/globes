@@ -25,7 +25,13 @@ import commonWGSL from './shaders/common.wgsl?raw';
 import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import { applyCsvParams, parseNonNegParam } from './query';
 import { createFoamResources } from './foamBuffers';
-import { FOAM_KERNEL_ENTRIES, encodeFoamMap, parseFoamStats, writeFoamUniform } from './foamParams';
+import {
+  FOAM_KERNEL_ENTRIES,
+  encodeFoamMap,
+  encodeFoamPasses,
+  parseFoamStats,
+  writeFoamUniform,
+} from './foamParams';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import foamWGSL from './shaders/foam.wgsl?raw';
 
@@ -272,35 +278,22 @@ export class Foam {
     this.frame = (this.frame + 1) >>> 0;
     this.cur = this.frame & 1;
     this.writeUniform(dt, time);
-    const b = this.buffers;
-    const g = (n: number, w = 256): [number, number, number] => [Math.ceil(n / w), 1, 1];
-    enc.clearBuffer(b.aerAcc);
-    enc.clearBuffer(b.boilGrid);
-    enc.clearBuffer(b.binCount);
-    enc.clearBuffer(b.binFill);
-    let pass = beginPass(enc, 'foam: bubbles');
-    const sg = Math.ceil(SURF_N / 8);
-    this.run(pass, 'foamSurface', [sg, sg, 1]);
-    this.run(pass, 'wwSpawn', g(FOAM_QUEUE, 64));
-    this.run(pass, 'wwBubbles', g(BUBBLE_CAP));
-    this.run(pass, 'wwBubbleSplat', g(BUBBLE_CAP));
-    const ag = Math.ceil(AERATION_N / 4);
-    this.run(pass, 'wwAeration', [ag, ag, ag]);
-    this.run(pass, 'wwPoolCommit', [1, 1, 1]);
-    pass.end();
-    pass = beginPass(enc, 'foam: foam');
-    this.run(pass, 'wwBoils', g(BOIL_CAP));
-    this.run(pass, 'wwBoilGrid', g(BOIL_CAP));
-    this.run(pass, 'wwFoamMove', g(FOAM_CAP));
-    this.run(pass, 'wwFoamCount', g(FOAM_CAP));
-    this.run(pass, 'wwFoamScan', [1, 1, 1]);
-    this.run(pass, 'wwFoamScatter', g(FOAM_CAP));
-    this.run(pass, 'wwFoamCommit', [1, 1, 1]);
-    this.run(pass, 'wwFoamExport', g(FOAM_CAP));
-    pass.end();
-    pass = beginPass(enc, 'foam: map');
-    encodeFoamMap(pass, FOAM_MAP_N, MIPS, (p, name, groups, set) => this.run(p, name, groups, set));
-    pass.end();
+    encodeFoamPasses(
+      enc,
+      this.buffers,
+      {
+        surfN: SURF_N,
+        foamQueue: FOAM_QUEUE,
+        bubbleCap: BUBBLE_CAP,
+        aerationN: AERATION_N,
+        boilCap: BOIL_CAP,
+        foamCap: FOAM_CAP,
+        mapN: FOAM_MAP_N,
+        mips: MIPS,
+      },
+      beginPass,
+      (pass, name, groups, set) => this.run(pass, name, groups, set),
+    );
   }
 
   /** None of it: the pools emptied, the maps cleared (another globe, or the water started over). */

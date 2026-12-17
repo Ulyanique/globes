@@ -114,3 +114,52 @@ export function encodeFoamMap(
     run(pass, 'wwFoamMip', [Math.ceil(w / 8), Math.ceil(w / 8), 1], l - 1);
   }
 }
+
+export interface FoamPassDims {
+  surfN: number;
+  foamQueue: number;
+  bubbleCap: number;
+  aerationN: number;
+  boilCap: number;
+  foamCap: number;
+  mapN: number;
+  mips: number;
+}
+
+/** Encodes the bubbles, foam, and foam-map passes for one frame of white water. */
+export function encodeFoamPasses(
+  enc: GPUCommandEncoder,
+  buffers: Record<string, GPUBuffer>,
+  d: FoamPassDims,
+  beginPass: (enc: GPUCommandEncoder, label: string) => GPUComputePassEncoder,
+  run: (pass: GPUComputePassEncoder, name: string, groups: [number, number, number], set?: number) => void,
+): void {
+  const g = (n: number, w = 256): [number, number, number] => [Math.ceil(n / w), 1, 1];
+  enc.clearBuffer(buffers.aerAcc);
+  enc.clearBuffer(buffers.boilGrid);
+  enc.clearBuffer(buffers.binCount);
+  enc.clearBuffer(buffers.binFill);
+  let pass = beginPass(enc, 'foam: bubbles');
+  const sg = Math.ceil(d.surfN / 8);
+  run(pass, 'foamSurface', [sg, sg, 1]);
+  run(pass, 'wwSpawn', g(d.foamQueue, 64));
+  run(pass, 'wwBubbles', g(d.bubbleCap));
+  run(pass, 'wwBubbleSplat', g(d.bubbleCap));
+  const ag = Math.ceil(d.aerationN / 4);
+  run(pass, 'wwAeration', [ag, ag, ag]);
+  run(pass, 'wwPoolCommit', [1, 1, 1]);
+  pass.end();
+  pass = beginPass(enc, 'foam: foam');
+  run(pass, 'wwBoils', g(d.boilCap));
+  run(pass, 'wwBoilGrid', g(d.boilCap));
+  run(pass, 'wwFoamMove', g(d.foamCap));
+  run(pass, 'wwFoamCount', g(d.foamCap));
+  run(pass, 'wwFoamScan', [1, 1, 1]);
+  run(pass, 'wwFoamScatter', g(d.foamCap));
+  run(pass, 'wwFoamCommit', [1, 1, 1]);
+  run(pass, 'wwFoamExport', g(d.foamCap));
+  pass.end();
+  pass = beginPass(enc, 'foam: map');
+  encodeFoamMap(pass, d.mapN, d.mips, run);
+  pass.end();
+}
