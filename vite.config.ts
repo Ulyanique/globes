@@ -6,12 +6,24 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
-        // Keep three.js in its own cached vendor chunk separate from app code.
+        // Keep vendor, WGSL shaders, and creature modules in separate cached chunks.
         codeSplitting: {
           groups: [
             {
               name: 'three',
               test: /node_modules[\\/]three[\\/]/,
+            },
+            {
+              name: 'shaders-sim',
+              test: /[\\/]src[\\/]sim[\\/]shaders[\\/]/,
+            },
+            {
+              name: 'shaders-render',
+              test: /[\\/]src[\\/]render[\\/]wgsl[\\/]/,
+            },
+            {
+              name: 'creatures',
+              test: /[\\/]src[\\/](?:fish|kelp|reef|rt)[\\/]/,
             },
           ],
         },
