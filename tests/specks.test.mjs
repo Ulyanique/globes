@@ -103,4 +103,37 @@ describe('Specks math helpers', () => {
       assert.ok(Number.isFinite(aPos[0]) && Number.isFinite(aLight[1]));
     });
   });
+
+  it('projects globe discs, packs covariance splats, and applies outward puffs in speckSplat', async () => {
+    await withVite(async (load) => {
+      const { applySpeckPuff, projectGlobeDisc, writeSpeckSplat } = await load('/src/ocean/speckSplat.ts');
+
+      const behind = projectGlobeDisc(0, 0, 10, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, -1, 0.5, 16 / 9, 4);
+      assert.equal(behind.disc, null);
+      const front = projectGlobeDisc(0, 0, -4, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, -1, 0.5, 16 / 9, 4);
+      assert.ok(front.disc !== null);
+      assert.ok(Math.abs(front.disc.x - (16 / 9) * 0.5) < 1e-6);
+      assert.ok(Math.abs(front.disc.y - 0.5) < 1e-6);
+      assert.ok(front.disc.r > 0 && front.disc.u > 0);
+
+      const aPos = new Float32Array(4);
+      const aShape = new Float32Array(4);
+      const aLight = new Float32Array(4);
+      writeSpeckSplat(0, 0, 0, -4, 0, 0, -4, 4, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 0, 1, 500, 0.01, 0.5, 0.8, 1.0, 20, 0.2, 1, 4, 0.2, aPos, aShape, aLight);
+      assert.ok(aShape[3] > 0 && Math.abs(aLight[0] - Math.fround(0.8)) < 1e-7);
+      assert.ok(aPos[3] > 0 && Number.isFinite(aShape[0]) && Number.isFinite(aLight[2]));
+
+      const vel = new Float32Array(6);
+      const spin = new Float32Array(6);
+      const stageX = new Float32Array([0.6, 5.0]);
+      const stageY = new Float32Array([0.5, 0.5]);
+      const depth = new Float32Array([4, 4]);
+      const basis = { rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0, fx: 0, fy: 0, fz: -1, tanHalf: 0.5 };
+      applySpeckPuff(2, 0.5, 0.5, 0.4, 2, 1, vel, spin, stageX, stageY, depth, basis, () => 0.5);
+      assert.ok(vel[0] > 0 && vel[2] < 0, 'nearby speck is pushed outward and forward');
+      assert.ok(spin[0] > 0, 'nearby speck spins');
+      assert.equal(vel[3], 0, 'distant speck is untouched');
+      assert.equal(spin[3], 0);
+    });
+  });
 });

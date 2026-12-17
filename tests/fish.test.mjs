@@ -343,3 +343,129 @@ describe('shared math and fish helpers', () => {
     });
   });
 });
+
+describe('koiTick and clownTick helpers', () => {
+  it('computes koi heading, food targets, state transitions, and spine poses', async () => {
+    await withVite(async (load) => {
+      const { koiHeading, koiFoodPoint, enterKoiState, updateKoiPose } = await load('/src/fish/koiTick.ts');
+      const { mulberry32 } = await load('/src/math/random.ts');
+
+      const h = koiHeading(0, 0);
+      assert.deepEqual(h, [1, 0, 0]);
+      const aim = { pos: [0.1, 0.2, 0.3], vel: [1, 0, 0], landed: false };
+      assert.ok(Math.abs(koiFoodPoint(aim, 1)[0] - 0.5) < 1e-9);
+      const landed = { pos: [0, -0.3, 0], vel: [1, 0, 0], landed: true };
+      assert.ok(Math.abs(koiFoodPoint(landed, 2)[1] - (-0.2)) < 1e-9);
+
+      const { KOI_SPINE } = await load('/src/fish/koiWGSL.ts');
+      const chain = Array.from({ length: KOI_SPINE }, (_, i) => [-i * 0.02, 0, 0]);
+      const state = {
+        chain,
+        spine: [],
+        lateral: [],
+        yaw: 0,
+        pitch: 0,
+        roll: 0,
+        yawRate: 0,
+        pitchRate: 0,
+        speed: 0.1,
+        drift: [0, 0, 0],
+        phase: 0,
+        freq: 2,
+        amp: 0.04,
+        activity: 0.5,
+        up: [0, 1, 0],
+        state: 'glide',
+        timer: 0,
+        target: [0, 0, 0],
+        burstDir: [1, 0, 0],
+        safeFor: 5,
+        time: 0,
+        sense: null,
+        gape: 0,
+        dorsal: { raise: 0, phase: 0 },
+        caudal: { spread: 0, phase: 0 },
+        anal: { raise: 0 },
+        barbelTips: [],
+        barbelBase: [],
+        debug: {},
+      };
+      const env = { radius: 0.98, sandLevel: -0.6, level: 0.6 };
+      enterKoiState(state, 'cruise', env, 1, mulberry32(3));
+      assert.equal(state.state, 'cruise');
+      assert.ok(state.timer >= 4 && state.timer <= 9);
+      assert.ok(state.target.every(Number.isFinite));
+
+      enterKoiState(state, 'escape', env, 1, mulberry32(4));
+      assert.equal(state.safeFor, 0);
+      assert.equal(state.timer, 99);
+
+      updateKoiPose(state, 0.02);
+      assert.equal(state.spine.length, chain.length);
+      assert.equal(state.lateral.length, chain.length);
+      assert.ok(state.up.every(Number.isFinite));
+    });
+  });
+
+  it('computes clownfish spot transforms, straightens pose, and coordinates partner follow', async () => {
+    await withVite(async (load) => {
+      const { Crown } = await load('/src/fish/clownShape.ts');
+      const { clownSpotHead, clownSpotFacing, straightenClownState, enterClownState } = await load('/src/fish/clownTick.ts');
+      const { mulberry32 } = await load('/src/math/random.ts');
+
+      const crown = new Crown({
+        foot: [0, -0.5, 0],
+        tentacleCount: 2,
+        nodeCount: 4,
+        pos: new Float32Array([
+          0, -0.5, 0, 1,
+          0.01, -0.2, 0, 1,
+          0, -0.5, 0, 1,
+          0.45, -0.35, 0, 1,
+        ]),
+      });
+      const id = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+      const state = {
+        spot: { rho: 0.5, theta: 0, yaw: 0, pitch: 0 },
+        look: 0,
+        dip: 0,
+        head: [0, 0, 0],
+        lastHead: [0, 0, 0],
+        facing: [1, 0, 0],
+        swing: [0.1, 0.1, 0.1],
+        trail: [],
+        bodyDir: [],
+        bodySpin: 0,
+        spine: [],
+        lateral: [],
+        state: 'peek',
+        timer: 0,
+        calmFor: 3,
+        followIn: 2,
+        path: [],
+      };
+      const peekHead = clownSpotHead(state, crown, id, 0);
+      const hiddenHead = clownSpotHead(state, crown, id, 0.1);
+      assert.ok(hiddenHead[1] < peekHead[1], 'deeper offset lowers clownfish head into the crown');
+      const facing = clownSpotFacing(state, id);
+      assert.ok(Math.abs(Math.hypot(...facing) - 1) < 1e-6);
+
+      state.head = peekHead;
+      state.facing = facing;
+      straightenClownState(state, 0.18);
+      assert.deepEqual(state.swing, [0, 0, 0]);
+      assert.ok(state.trail.length > 0 && state.bodyDir.length > 0);
+
+      const partner = { state: 'peek', followIn: -1 };
+      enterClownState(state, 'venture', crown, undefined, partner, mulberry32(1));
+      assert.equal(state.state, 'venture');
+      assert.equal(state.timer, 12);
+      assert.ok(state.path.length > 0);
+      enterClownState(state, 'hide', crown, undefined, null, mulberry32(2));
+      assert.equal(state.calmFor, 0);
+      enterClownState(state, 'feed', crown, undefined, null, mulberry32(3));
+      assert.equal(state.followIn, -1);
+      assert.equal(state.timer, 99);
+    });
+  });
+});

@@ -18,12 +18,14 @@ import {
   BLADE_ROWS,
   bladeRowWidth,
   bladeShape,
-  buildKelpPrimitives,
   generateFrondBlades,
   plantsOf,
+} from './kelpGeometry';
+import {
+  buildKelpPrimitives,
   populateBladeNodes,
   traceFrondStipe,
-} from './kelpGeometry';
+} from './kelpLayout';
 
 export { BLADE_ROWS, bladeRowWidth, bladeShape };
 

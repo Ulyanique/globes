@@ -379,3 +379,92 @@ describe('FluidSim extracted helpers', () => {
     });
   });
 });
+
+describe('fluid frame and creatureKernels helpers', () => {
+  it('computes consistent grid dimensions and returns empty kernel sets without optional subsystems', async () => {
+    await withVite(async (load) => {
+      const { computeFluidGridDims, runFluidSubsteps } = await load('/src/sim/fluid/frame.ts');
+      const { kelpKernels, reefKernels, rtKernels } = await load('/src/sim/fluid/creatureKernels.ts');
+
+      const dims = computeFluidGridDims(48, 2, 0.99);
+      assert.equal(dims.n, 48);
+      assert.equal(dims.s, 49);
+      assert.equal(dims.cellCount, 48 ** 3);
+      assert.equal(dims.faceCount, 49 ** 3);
+      assert.equal(dims.renderN, 96);
+      assert.ok(Math.abs(dims.renderVoxel * 2 - dims.h) < 1e-12);
+
+      const emptyCtx = { kelp: null, reef: null, rt: null };
+      assert.deepEqual(kelpKernels(emptyCtx), []);
+      assert.deepEqual(reefKernels(emptyCtx), []);
+      assert.deepEqual(rtKernels(emptyCtx, {}), []);
+
+      let submitted = 0;
+      let writes = 0;
+      const noop = () => {};
+      const enc = {
+        clearBuffer: noop,
+        copyBufferToBuffer: noop,
+        beginComputePass: () => ({ setPipeline: noop, setBindGroup: noop, dispatchWorkgroups: noop, end: noop }),
+        finish: () => ({}),
+      };
+      const pass = () => ({ end: noop });
+      const buf = (size = 16) => ({ size });
+      const out = runFluidSubsteps({
+        device: { createCommandEncoder: () => enc, queue: { submit: () => { submitted++; } } },
+        buffers: { accum: buf(), cellCount: buf(), stats: buf() },
+        back: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+        steps: 2,
+        sdt: 0.004,
+        dt: 0.008,
+        speed: 0,
+        prevDt: 0,
+        cur: 0,
+        sorted: false,
+        drift: 0,
+        sandSubsteps: 1,
+        pressureIterations: 1,
+        particleShift: 0,
+        time: 0,
+        frameIndex: 1,
+        koiVisible: false,
+        hasClownPose: false,
+        foaming: false,
+        splashing: false,
+        devSkip: [],
+        whitewater: { encode: noop, encodeTail: noop, record: noop },
+        splash: { encode: noop, encodeTail: noop, record: noop },
+        kelp: null,
+        reef: null,
+        rt: null,
+        writeParams: () => { writes++; },
+        context: () => ({
+          profiler: { fine: false, beginPass: () => pass(), encode: noop },
+          run: noop,
+          cur: 0,
+          sorted: false,
+          n: 4,
+          s: 5,
+          sandN: 4,
+          moteN: 4,
+          moteCount: 16,
+          particleCount: 16,
+          h: 0.5,
+          buffers: {
+            sandSum: buf(),
+            rockTop: buf(64),
+            rockPrev: buf(64),
+            pressureTiles: buf(),
+            centroidAcc: buf(),
+            moteCount: buf(),
+          },
+          sandTexture: { width: 4, height: 4 },
+        }),
+        encodeReadback: noop,
+      });
+      assert.equal(writes, 2);
+      assert.equal(submitted, 2);
+      assert.equal(out.prevDt, 0.004);
+    });
+  });
+});

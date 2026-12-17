@@ -60,3 +60,48 @@ describe('kelpGeometry', () => {
     });
   });
 });
+
+describe('kelpLayout', () => {
+  it('traces bounded frond stipes, populates blade nodes inside the glass, and packs primitives', async () => {
+    await withVite(async (load) => {
+      const { BLADE_ROWS, generateFrondBlades } = await load('/src/kelp/kelpGeometry.ts');
+      const { buildKelpPrimitives, populateBladeNodes, traceFrondStipe } = await load('/src/kelp/kelpLayout.ts');
+      const { mulberry32 } = await load('/src/math/random.ts');
+
+      const stipeNodes = 20;
+      const waterLevel = 0.6;
+      const radius = 0.98;
+      const stipe = traceFrondStipe([0.1, -0.5, 0.1], [0, 1, 0], 0.3, 1.3, 0.04, stipeNodes, waterLevel, radius, mulberry32(7));
+      assert.equal(stipe.nodes.length, stipeNodes);
+      assert.equal(stipe.links.length, stipeNodes);
+      assert.equal(stipe.radii.length, stipeNodes);
+      assert.equal(stipe.links[0], 0);
+      assert.ok(stipe.radii[0] > stipe.radii[stipeNodes - 1], 'stipe tapers toward the tip');
+      assert.ok(stipe.nodes.every((p) => p[1] <= waterLevel - 0.018 + 1e-6 && Math.hypot(p[0], p[1], p[2]) <= radius - 0.04 + 1e-6));
+
+      const blades = generateFrondBlades(0, stipe.links, 1.3, stipeNodes, mulberry32(9));
+      populateBladeNodes(blades, [stipe], stipeNodes, radius);
+      const bladeNodes = 1 + BLADE_ROWS * 3;
+      assert.ok(blades.every((b) => b.nodes.length === bladeNodes));
+      assert.ok(blades.every((b) => b.nodes.every((p) => p.every(Number.isFinite))));
+
+      const counts = {
+        stipeNodes,
+        stipeSubdiv: 2,
+        bladeNodes,
+        bladeRows: BLADE_ROWS,
+        bladeCols: 3,
+        stalkPiece: 2,
+        primStipe: 0,
+        primBladder: 1,
+        primBlade: 2,
+      };
+      const prims = buildKelpPrimitives(1, blades, stipeNodes, counts);
+      const expectedPrims =
+        (stipeNodes - 1) * counts.stipeSubdiv +
+        blades.reduce((sum, b) => sum + 1 + b.bladders + (BLADE_ROWS - 1) * 2, 0);
+      assert.equal(prims.length, expectedPrims * 4);
+      assert.equal(prims[0], counts.primStipe);
+    });
+  });
+});

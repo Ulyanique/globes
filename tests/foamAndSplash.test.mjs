@@ -147,3 +147,22 @@ describe('Foam/Splash query parsing', () => {
     });
   });
 });
+
+describe('foamConstants sizing helpers', () => {
+  it('computes spatial grid dimensions and resource sizes consistently', async () => {
+    await withVite(async (load) => {
+      const { BOIL_CAP, FOAM_CAP, computeFoamDimensions, foamResourceSizes } = await load('/src/sim/foamConstants.ts');
+      const dims = computeFoamDimensions(0.99, 9.81, 0.04, 8);
+      assert.equal(dims.m, 1);
+      assert.ok(dims.share > 0 && Number.isFinite(dims.share));
+      assert.equal(dims.nBins, dims.binN * dims.binN + 1);
+      assert.ok(dims.boilN > 0);
+
+      const sizes = foamResourceSizes(dims.nBins, dims.boilN);
+      assert.equal(sizes.foamCap, FOAM_CAP);
+      assert.equal(sizes.boilCap, BOIL_CAP);
+      assert.equal(sizes.nBins, dims.nBins);
+      assert.equal(sizes.boilN, dims.boilN);
+    });
+  });
+});

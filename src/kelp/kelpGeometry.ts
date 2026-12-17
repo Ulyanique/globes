@@ -1,8 +1,6 @@
 // Kelp grove layout, plant scatter, and blade outline helpers.
 
 import type { Vec3 } from '../math/vec3';
-export { buildKelpPrimitives, populateBladeNodes, traceFrondStipe, type KelpPrimCounts } from './kelpLayout';
-
 
 export const BLADE_ROWS = 7;
 
