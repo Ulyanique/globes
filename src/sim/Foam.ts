@@ -25,7 +25,7 @@ import commonWGSL from './shaders/common.wgsl?raw';
 import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import { applyCsvParams, parseNonNegParam } from './query';
 import { createFoamResources } from './foamBuffers';
-import { FOAM_KERNEL_ENTRIES, parseFoamStats, writeFoamUniform } from './foamParams';
+import { FOAM_KERNEL_ENTRIES, encodeFoamMap, parseFoamStats, writeFoamUniform } from './foamParams';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import foamWGSL from './shaders/foam.wgsl?raw';
 
@@ -299,12 +299,7 @@ export class Foam {
     this.run(pass, 'wwFoamExport', g(FOAM_CAP));
     pass.end();
     pass = beginPass(enc, 'foam: map');
-    const mg = Math.ceil(FOAM_MAP_N / 8);
-    this.run(pass, 'wwFoamMap', [mg, mg, 1], 0);
-    for (let l = 1; l < MIPS; l++) {
-      const w = Math.max(1, FOAM_MAP_N >> l);
-      this.run(pass, 'wwFoamMip', [Math.ceil(w / 8), Math.ceil(w / 8), 1], l - 1);
-    }
+    encodeFoamMap(pass, FOAM_MAP_N, MIPS, (p, name, groups, set) => this.run(p, name, groups, set));
     pass.end();
   }
 
@@ -319,12 +314,7 @@ export class Foam {
     const pass = enc.beginComputePass({ label: 'foam clear' });
     const ag = Math.ceil(AERATION_N / 4);
     this.run(pass, 'wwAeration', [ag, ag, ag]);
-    const mg = Math.ceil(FOAM_MAP_N / 8);
-    this.run(pass, 'wwFoamMap', [mg, mg, 1], 0);
-    for (let l = 1; l < MIPS; l++) {
-      const w = Math.max(1, FOAM_MAP_N >> l);
-      this.run(pass, 'wwFoamMip', [Math.ceil(w / 8), Math.ceil(w / 8), 1], l - 1);
-    }
+    encodeFoamMap(pass, FOAM_MAP_N, MIPS, (p, name, groups, set) => this.run(p, name, groups, set));
     pass.end();
   }
 

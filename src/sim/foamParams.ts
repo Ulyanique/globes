@@ -99,3 +99,18 @@ export function parseFoamStats(c: Uint32Array, next: number): Record<string, num
     bubblesInAir: c[19],
   };
 }
+
+/** Dispatches the foam map base pass followed by its mip pyramid downsamples. */
+export function encodeFoamMap(
+  pass: GPUComputePassEncoder,
+  mapN: number,
+  mips: number,
+  run: (pass: GPUComputePassEncoder, name: string, groups: [number, number, number], set?: number) => void,
+): void {
+  const mg = Math.ceil(mapN / 8);
+  run(pass, 'wwFoamMap', [mg, mg, 1], 0);
+  for (let l = 1; l < mips; l++) {
+    const w = Math.max(1, mapN >> l);
+    run(pass, 'wwFoamMip', [Math.ceil(w / 8), Math.ceil(w / 8), 1], l - 1);
+  }
+}

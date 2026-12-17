@@ -12,20 +12,15 @@
 
 import { KOI_TEX_WIDTH } from './koiWGSL';
 import type { Crown } from './Clownfish';
-import { add, cross, dot, len, mul, norm, rotate, sub, type Vec3 } from '../math/vec3';
+import { dot, len, mul, sub, type Vec3 } from '../math/vec3';
 import { ReefGround } from './foodGround';
+import { FOOD_RADIUS, randUnitVec, stepFoodFlake, type Flake } from './foodPhysics';
 import { FOOD_MAX, FOOD_TEXEL, FOOD_TEXELS, foodWGSL } from './foodWGSL';
 
 export { FOOD_MAX, FOOD_TEXEL, foodWGSL };
 
 /** Flake radius (units: the glass's radius is 1), and how it varies. */
-const RADIUS = 0.0105;
-/** How fast a flake sinks through still water (units/s): very slowly, all but neutrally buoyant. */
-const SINK = 0.011;
-/** How quickly a flake takes up the water's motion (s): it is light and thin. */
-const FOLLOW = 0.3;
-/** Falling through the air: how fast at most (units/s). */
-const AIR_FALL = 1.4;
+const RADIUS = FOOD_RADIUS;
 
 /** A fish that eats flakes. */
 export interface Feeder {
@@ -49,29 +44,6 @@ export interface FoodAim {
   landed: boolean;
 }
 
-interface Flake {
-  pos: Vec3;
-  vel: Vec3;
-  /** The flake's face normal and its turn about it (rad), and its spin (rad/s, sim frame). */
-  normal: Vec3;
-  turn: number;
-  spin: Vec3;
-  /** Its own size, colour and outline (0..1). */
-  size: number;
-  seed: number;
-  age: number;
-  wet: boolean;
-  /** Settled: where (globe frame), and its normal there. */
-  landed: { at: Vec3; normal: Vec3 } | null;
-  /** When each fish notices it (age, s). */
-  notice: number[];
-  /** Being eaten: by which fish, for how long. */
-  eater: number;
-  eaten: number;
-  /** A slowly wandering spin it tends to (flutter). */
-  wander: Vec3;
-}
-
 export interface FoodEnv {
   /** Globe frame to sim frame (column-major 3x3). */
   rotation: ArrayLike<number>;
@@ -83,22 +55,7 @@ export interface FoodEnv {
   radius: number;
 }
 
-const toSim = (m: ArrayLike<number>, g: Vec3): Vec3 => [
-  m[0] * g[0] + m[3] * g[1] + m[6] * g[2],
-  m[1] * g[0] + m[4] * g[1] + m[7] * g[2],
-  m[2] * g[0] + m[5] * g[1] + m[8] * g[2],
-];
-const toGlobe = (m: ArrayLike<number>, s: Vec3): Vec3 => [
-  m[0] * s[0] + m[1] * s[1] + m[2] * s[2],
-  m[3] * s[0] + m[4] * s[1] + m[5] * s[2],
-  m[6] * s[0] + m[7] * s[1] + m[8] * s[2],
-];
-const randUnit = (): Vec3 => {
-  const z = 2 * Math.random() - 1;
-  const a = Math.random() * Math.PI * 2;
-  const r = Math.sqrt(1 - z * z);
-  return [r * Math.cos(a), z, r * Math.sin(a)];
-};
+const randUnit = (): Vec3 => randUnitVec();
 
 export class FishFood {
   /** Fixed slots (a flake's slot is its probe), empty or not. */
@@ -225,98 +182,12 @@ export class FishFood {
 
   /** One flake's frame (false: it is gone). */
   private step(f: Flake, i: number, dt: number, probes: Float32Array | null, sand: Float32Array | null, first: number, env: FoodEnv, feeders: readonly Feeder[], up: Vec3, down: Vec3, gl: number): boolean {
-    const m = env.rotation;
-    {
-      f.age += dt;
-      const sample = probes && f.age > 0.12 ? (first + i) * 4 : -1;
-
-      if (f.eater >= 0) {
-        // Drawn in with the water: quicker and quicker, turning edge-on to the flow.
-        const fd = feeders[f.eater];
-        f.eaten += dt;
-        const mouth = add(fd.mouthAt(), mul(fd.ahead(), -0.15 * fd.reach));
-        const to = sub(mouth, f.pos);
-        const d = len(to);
-        const tau = Math.max(0.025, 0.11 - 0.3 * f.eaten);
-        const step = mul(to, 1 - Math.exp(-dt / tau));
-        f.vel = mul(step, 1 / dt);
-        f.pos = add(f.pos, step);
-        const along = norm(to, fd.ahead());
-        f.normal = norm(sub(f.normal, mul(along, dot(f.normal, along) * (1 - Math.exp(-dt / 0.05)))), f.normal);
-        if (d < 0.004 || f.eaten > 0.45) {
-          this.eatenCount++;
-          return false;
-        }
-        return true;
-      }
-
-      // Its pop: a sharp spring of a scale (see write), and the spin it was born with dying away.
-      if (f.landed) {
-        // Settled: where it lies (turning with the globe).
-        f.pos = toSim(m, f.landed.at);
-        const n = toSim(m, f.landed.normal);
-        f.normal = norm(add(f.normal, mul(sub(dot(f.normal, n) < 0 ? mul(n, -1) : n, f.normal), 1 - Math.exp(-dt / 0.25))), n);
-        f.vel = [0, 0, 0];
-        f.spin = [0, 0, 0];
-        return true;
-      }
-
-      let water: Vec3 = [0, 0, 0];
-      let wet = f.wet;
-      if (sample >= 0 && probes) {
-        wet = probes[sample + 3] > env.iso;
-        water = [probes[sample], probes[sample + 1], probes[sample + 2]];
-      }
-      if (wet && !f.wet) f.vel = mul(f.vel, 0.3); // (into the water: it all but stops)
-      f.wet = wet;
-
-      if (wet) {
-        // Carried by the water, sinking very slowly; fluttering as it goes (a thin flake slips
-        // sideways, the way its face leans).
-        const lean = sub(f.normal, mul(up, dot(f.normal, up)));
-        const flutter = mul(lean, 0.6 * SINK * Math.sin(f.age * 2.3 + f.seed * 9));
-        const want = add(add(water, mul(down, SINK * (0.85 + 0.3 * f.seed))), flutter);
-        f.vel = add(f.vel, mul(sub(want, f.vel), 1 - Math.exp(-dt / FOLLOW)));
-        // It tumbles slowly (a wandering spin), settling face-down-ish as it sinks.
-        if (Math.random() < dt * 0.4) f.wander = mul(randUnit(), 0.5 + 0.7 * Math.random());
-        const flatten = mul(cross(f.normal, dot(f.normal, up) >= 0 ? up : down), 1.2);
-        const spinWant = add(f.wander, flatten);
-        f.spin = add(f.spin, mul(sub(spinWant, f.spin), 1 - Math.exp(-dt / 0.5)));
-      } else {
-        // In the air: it falls (fluttering, so not fast).
-        f.vel = add(f.vel, mul(down, gl * dt));
-        const v = len(f.vel);
-        if (v > AIR_FALL) f.vel = mul(f.vel, AIR_FALL / v);
-        f.spin = mul(f.spin, Math.exp(-dt * 0.5));
-      }
-      f.pos = add(f.pos, mul(f.vel, dt));
-      const w = len(f.spin);
-      if (w > 1e-6) {
-        const axis = mul(f.spin, 1 / w);
-        f.turn += dot(axis, f.normal) * w * dt;
-        f.normal = norm(rotate(f.normal, axis, w * dt), f.normal);
-      }
-
-      // The glass.
-      const r = RADIUS * f.size;
-      const pr = len(f.pos);
-      const lim = env.radius - r - 0.004;
-      if (pr > lim) {
-        const n = mul(f.pos, 1 / pr);
-        f.pos = mul(n, lim);
-        const out = dot(f.vel, n);
-        if (out > 0) f.vel = sub(f.vel, mul(n, out));
-      }
-
-      // Settling: on the sand, or (the reef) on the crown, the rock or a coral.
-      if (sample >= 0 && sand && f.pos[1] - 0.25 * r < sand[first + i]) {
-        f.landed = { at: toGlobe(m, [f.pos[0], sand[first + i] + 0.002, f.pos[2]]), normal: toGlobe(m, up) };
-      } else if (this.ground) {
-        const c = this.ground.contact(toGlobe(m, f.pos), r);
-        if (c) f.landed = c;
-      }
-      return true;
+    const res = stepFoodFlake(f, i, dt, probes, sand, first, env, feeders, this.ground, up, down, gl);
+    if (res === 'eaten') {
+      this.eatenCount++;
+      return false;
     }
+    return res === 'keep';
   }
 
   /** The flakes into texels FOOD_TEXEL.. of the pose texture's first row. */
