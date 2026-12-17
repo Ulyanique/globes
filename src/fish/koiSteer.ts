@@ -1,6 +1,6 @@
 // Pure angular steering, banking, speed/drag, and tail-beat kinematics for Koi.
 
-import { approach, clamp, dot, len, norm, sub, wrap, type Vec3 } from '../math/vec3';
+import { add, approach, clamp, dot, len, mul, norm, sub, wrap, type Vec3 } from '../math/vec3';
 
 export type KoiState = 'cruise' | 'glide' | 'hover' | 'burst' | 'escape' | 'feed';
 
@@ -101,4 +101,52 @@ export function stepKoiSteering(s: KoiSteerInput): KoiSteerOutput {
   const amp = approach(s.amp, TL * (state === 'glide' ? 0.012 : 0.035 + 0.075 * activity), dt, state === 'glide' ? 0.5 : 0.2);
 
   return { yaw, yawRate, pitch, pitchRate, roll, speed, activity, freq, phase, amp };
+}
+
+/** Updates water-carried neutral-buoyancy drift, station-keeping, and gravity when exposed. */
+export function stepKoiBuoyancy(
+  drift: Vec3,
+  wet: number,
+  uSum: Vec3,
+  submerged: number,
+  gravity: readonly [number, number, number],
+  tl: number,
+  dt: number,
+): Vec3 {
+  let next = drift;
+  if (wet > 0) {
+    const u = mul(uSum, 1 / wet);
+    next = add(next, mul(sub(u, next), 1 - Math.exp(-dt / 0.9)));
+  }
+  const hold = Math.max(0, len(next) - 0.15 * tl);
+  if (hold > 0 && submerged > 0.99) {
+    next = mul(next, 1 - Math.min(1, (1.6 * dt * hold) / Math.max(len(next), 1e-6)));
+  }
+  next = add(next, mul([gravity[0], gravity[1], gravity[2]], (1 - submerged) * dt));
+  const dl = len(next);
+  if (dl > 1.2) next = mul(next, 1.2 / dl);
+  return next;
+}
+
+/** Picks a dart direction at an angle to yaw favoring whichever direction has the most open water. */
+export function chooseKoiBurstDir(
+  yaw: number,
+  freeDistance: (d: Vec3) => number,
+  rand: () => number,
+  fallback: Vec3,
+): Vec3 {
+  let best = -1e9;
+  let burstDir = fallback;
+  for (let k = 0; k < 10; k++) {
+    const side = k % 2 ? -1 : 1;
+    const a = yaw + side * (0.7 + 1.6 * rand());
+    const e = (rand() - 0.5) * 0.5;
+    const d: Vec3 = [Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e)];
+    const score = freeDistance(d) + 0.15 * rand();
+    if (score > best) {
+      best = score;
+      burstDir = d;
+    }
+  }
+  return burstDir;
 }

@@ -32,10 +32,6 @@ const NARROWEST = 0.75;
 /** Phones and tablets get a lighter globe (a coarser grid, one ray per pixel, no supersampled
  *  canvas) unless the URL asks otherwise (?res=, ?aa=). */
 const LITE = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 1000;
-/** A frame longer than this (s) is a stall (the window hidden, a pipeline built, the debugger):
- *  the time past it is skipped. Every shorter frame is simulated in full, so the motion keeps
- *  real time however few frames the GPU manages. */
-const STALL = 0.1;
 /** Specks drifting in the water around the globe (the app only; fewer on phones). */
 const SPECKS = LITE ? 800 : 2000;
 
@@ -226,65 +222,4 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
 }
 
 export type World = Awaited<ReturnType<typeof createWorld>>;
-
-/** Runs the world every frame. beforeRender: after the world moves, before it is drawn. */
-export function runWorld(world: World, params: URLSearchParams, hooks: { beforeRender?: () => void; firstFrame?: () => void }): void {
-  const { renderer, camera, scene, sim, controller, globe, ocean, specks, advance } = world;
-  const globeMotion = { center: controller.center, velocity: controller.velocity, radius: world.globeRadius };
-  let jumps = controller.panJumps;
-  // ?stats logs frame rate and solver load to the console (no on-screen HUD).
-  const logStats = params.has('stats');
-  // ?manual (dev testing): the sim only advances through __globes.tick().
-  const manual = params.has('manual');
-  const drawSize = new THREE.Vector2();
-  let frames = 0;
-  let statsStart = performance.now();
-  let first = true;
-
-  // Dev: smoothed GPU time of the render pass (ms), when on.
-  const renderTimes = { on: false, ms: 0 };
-  let last = performance.now();
-  renderer.setAnimationLoop(() => {
-    const now = performance.now();
-    const dt = Math.min((now - last) / 1000, STALL);
-    last = now;
-
-    if (!manual) advance(dt);
-    hooks.beforeRender?.();
-    const heightPx = renderer.getDrawingBufferSize(drawSize).y;
-    globe.update(controller.center, controller.rotation, camera, heightPx);
-    ocean?.update(renderer, now / 1000);
-    if (specks) {
-      specks.update(dt, camera, heightPx, controller.panJumps - jumps, globeMotion);
-      jumps = controller.panJumps;
-    }
-    renderer.render(scene, camera);
-    if (first) {
-      first = false;
-      const firstFrame = hooks.firstFrame;
-      if (firstFrame) void world.device.queue.onSubmittedWorkDone().then(() => requestAnimationFrame(firstFrame));
-    }
-    if (import.meta.env.DEV && renderTimes.on) {
-      void renderer.resolveTimestampsAsync('render').then(() => {
-        const ms = renderer.info.render.timestamp;
-        if (ms > 0) renderTimes.ms = renderTimes.ms === 0 ? ms : renderTimes.ms * 0.9 + ms * 0.1;
-      });
-    }
-
-    if (logStats && ++frames >= 120) {
-      const fps = (frames * 1000) / (now - statsStart);
-      console.log(
-        `[globes] ${fps.toFixed(1)} fps · ${sim.particleCount} particles · ` +
-          `${sim.lastSubsteps} substeps · max speed ${sim.maxSpeed.toFixed(2)}`,
-      );
-      frames = 0;
-      statsStart = now;
-    }
-  });
-
-  if (import.meta.env.DEV) {
-    const tick = (dt: number) => advance(dt);
-    const g = window as unknown as { __globes?: object };
-    g.__globes = { ...g.__globes, THREE, ...world, tick, renderTimes };
-  }
-}
+export { runWorld } from './worldLoop';

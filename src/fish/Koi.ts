@@ -33,7 +33,7 @@ import {
   koiFreeDistance,
   summarizeKoiSense,
 } from './koiSense';
-import { stepKoiSteering, type KoiState } from './koiSteer';
+import { chooseKoiBurstDir, stepKoiBuoyancy, stepKoiSteering, type KoiState } from './koiSteer';
 
 export type { Vec3 };
 
@@ -297,15 +297,7 @@ export class Koi implements Feeder {
     // Its inertia (and the water it drags along with it) makes it lag the flow by ~0.9 s, and
     // it swims against a strong current to hold its place, so a slosh nudges it rather than
     // throwing it about.
-    if (wet > 0) {
-      const u = mul(uSum, 1 / wet);
-      this.drift = add(this.drift, mul(sub(u, this.drift), 1 - Math.exp(-dt / 0.9)));
-    }
-    const hold = Math.max(0, len(this.drift) - 0.15 * TL);
-    if (hold > 0 && submerged > 0.99) this.drift = mul(this.drift, 1 - Math.min(1, (1.6 * dt * hold) / Math.max(len(this.drift), 1e-6)));
-    this.drift = add(this.drift, mul([env.gravity[0], env.gravity[1], env.gravity[2]], (1 - submerged) * dt));
-    const dl = len(this.drift);
-    if (dl > 1.2) this.drift = mul(this.drift, 1.2 / dl);
+    this.drift = stepKoiBuoyancy(this.drift, wet, uSum, submerged, env.gravity, TL, dt);
 
     // --- move: the head swims, the water carries everything, the body follows the head ----
     // --- never through the glass or into the sand ------------------------------------------
@@ -347,16 +339,7 @@ export class Koi implements Feeder {
       case 'hover': this.timer = 2.5 + 3.5 * r; break;
       case 'burst': {
         this.timer = 0.35 + 0.25 * r;
-        // Dart off at an angle, into whichever direction has the most open water.
-        let best = -1e9;
-        for (let k = 0; k < 10; k++) {
-          const side = k % 2 ? -1 : 1;
-          const a = this.yaw + side * (0.7 + 1.6 * this.rand());
-          const e = (this.rand() - 0.5) * 0.5;
-          const d: Vec3 = [Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e)];
-          const score = this.freeDistance(this.chain[0], d, env) + 0.15 * this.rand();
-          if (score > best) { best = score; this.burstDir = d; }
-        }
+        this.burstDir = chooseKoiBurstDir(this.yaw, (d) => this.freeDistance(this.chain[0], d, env), this.rand, this.burstDir);
         break;
       }
       case 'escape': this.timer = 99; this.safeFor = 0; break;

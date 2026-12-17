@@ -36,20 +36,13 @@ import splatWGSL from '../shaders/splat.wgsl?raw';
 import sortWGSL from '../shaders/sort.wgsl?raw';
 import causticsWGSL from '../shaders/caustics.wgsl?raw';
 import causticResolveWGSL from '../shaders/caustic_resolve.wgsl?raw';
-import kelpSimWGSL from '../shaders/kelp_sim.wgsl?raw';
-import kelpBuildWGSL from '../shaders/kelp_build.wgsl?raw';
-import type { KelpForest } from '../../kelp/KelpForest';
-import { kelpSharedWGSL } from '../../kelp/kelpShared';
-import { rockWGSL } from '../../reef/rock';
-import reefSimWGSL from '../shaders/reef_sim.wgsl?raw';
-import reefBuildWGSL from '../shaders/reef_build.wgsl?raw';
-import type { Reef } from '../../reef/Reef';
-import { reefSharedWGSL } from '../../reef/reefShared';
-import rtRegionsWGSL from '../shaders/rt_regions.wgsl?raw';
 import { FOAM_QUEUE } from '../Foam';
-import { meniscusConstsWGSL } from '../../render/meniscus';
+import type { KelpForest } from '../../kelp/KelpForest';
+import { rockWGSL } from '../../reef/rock';
+import type { Reef } from '../../reef/Reef';
 import type { RtScene } from '../../rt/RtScene';
 import { blurWGSL } from './blur';
+import { kelpKernels, reefKernels, rtKernels, type KernelDef } from './creatureKernels';
 import { SORT_BLOCK } from './params';
 import { seedSubdivisions } from './seed';
 
@@ -67,8 +60,6 @@ export interface Particles {
   vel: GPUBuffer;
   affine: GPUBuffer;
 }
-
-type KernelDef = [string, string, string, Resource[][], Record<string, number>?];
 
 export interface KernelBuildContext {
   device: GPUDevice;
@@ -98,66 +89,6 @@ export interface KernelBuildContext {
 /** The particle buffers of set k (0 or 1). */
 export function particleBuffers(b: Record<string, GPUBuffer>, k: number): Particles {
   return k === 0 ? { pos: b.pos, vel: b.vel, affine: b.affine } : { pos: b.pos2, vel: b.vel2, affine: b.affine2 };
-}
-
-/** The kelp's kernels (none without a forest). */
-function kelpKernels(ctx: KernelBuildContext): KernelDef[] {
-  const k = ctx.kelp;
-  if (!k) return [];
-  const b = ctx.buffers;
-  const kb = k.buffers;
-  const sim: Resource[] = [kb.pos, kb.vel, kb.side, kb.pred, kb.info, kb.link, kb.chain, kb.aux, kb.aux2, k.paramsBuffer, b.velTmp, b.field, ctx.sandTexture.createView(), ctx.sandSampler];
-  const build: Resource[] = [
-    kb.pos, kb.side, kb.info, kb.link, kb.aux, kb.aux2, kb.prim, kb.box, kb.cellCount, kb.cellFill, kb.cellRange, kb.refTotal, kb.shadeAcc, k.paramsBuffer,
-    k.primTexture.createView(), k.cellTexture.createView(), k.refTexture.createView(), k.shadeTexture.createView(),
-  ];
-  const simWGSL = `${kelpSharedWGSL()}\n${kelpSimWGSL}`;
-  const buildWGSL = `${kelpSharedWGSL()}\n${kelpBuildWGSL}`;
-  return [
-    ['kelpPredict', simWGSL, 'kelpPredict', [sim]],
-    ['kelpStipes', simWGSL, 'kelpStipes', [sim]],
-    ['kelpBlades', simWGSL, 'kelpBlades', [sim]],
-    ['kelpPrims', buildWGSL, 'kelpPrims', [build]],
-    ['kelpAlloc', buildWGSL, 'kelpAlloc', [build]],
-    ['kelpFill', buildWGSL, 'kelpFill', [build]],
-    ['kelpShade', buildWGSL, 'kelpShade', [build]],
-  ];
-}
-
-/** The reef's kernels (none without an anemone). */
-function reefKernels(ctx: KernelBuildContext): KernelDef[] {
-  const r = ctx.reef;
-  if (!r) return [];
-  const b = ctx.buffers;
-  const rb = r.buffers;
-  const sim: Resource[] = [rb.pos, rb.vel, rb.pred, rb.info, rb.rest, rb.tent, r.paramsBuffer, b.velTmp, b.field, rb.fish, ctx.sandTexture.createView(), ctx.sandSampler, rb.flow];
-  const build: Resource[] = [
-    rb.pos, rb.info, rb.look, rb.prim, rb.vert, rb.box, rb.cellCount, rb.cellFill, rb.cellRange, rb.refTotal, rb.shadeAcc, r.paramsBuffer, rb.fish,
-    r.primTexture.createView(), r.cellTexture.createView(), r.refTexture.createView(), r.shadeTexture.createView(), rb.coral, rb.coralInfo,
-  ];
-  const simWGSL = `${reefSharedWGSL()}\n${reefSimWGSL}`;
-  const buildWGSL = `${reefSharedWGSL()}\n${reefBuildWGSL}`;
-  return [
-    ['reefPredict', simWGSL, 'reefPredict', [sim]],
-    ['reefTentacles', simWGSL, 'reefTentacles', [sim]],
-    ['reefVerts', buildWGSL, 'reefVerts', [build]],
-    ['reefPrims', buildWGSL, 'reefPrims', [build]],
-    ['reefAlloc', buildWGSL, 'reefAlloc', [build]],
-    ['reefFill', buildWGSL, 'reefFill', [build]],
-    ['reefShade', buildWGSL, 'reefShade', [build]],
-  ];
-}
-
-/** What the ray tracing hardware is given (none without it): the regions of the cavity where
- *  the renderer's water march may find anything, and boxes round the kelp's and the anemone's
- *  primitives. */
-function rtKernels(ctx: KernelBuildContext, sandView: GPUTextureView): KernelDef[] {
-  const rt = ctx.rt;
-  if (!rt) return [];
-  const code = `${meniscusConstsWGSL(ctx.glass!)}\n${rtRegionsWGSL}`;
-  const set = [[rt.params, sandView, ctx.buffers.field, rt.columns, rt.flags, rt.regions.verts, rt.regions.counts]];
-  const constants = { BRICK: rt.brick, CAPACITY: rt.regions.capacity };
-  return ['rtColumns', 'rtFlags', 'rtFaces', 'rtFacesTail', 'rtFacesEnd'].map((entry) => [entry, code, entry, set, constants]);
 }
 
 async function createKernel(
