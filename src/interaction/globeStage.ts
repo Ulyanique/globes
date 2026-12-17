@@ -66,7 +66,7 @@ export function createGlideTo(stageX: number, pan: number, x: number, seconds: n
     wrap: 0,
     panWrap: 0,
     wrapped: false,
-    onDone,
+    ...(onDone ? { onDone } : {}),
   };
 }
 
@@ -93,7 +93,7 @@ export function createSwipeGlide(
     panWrap: (1 - share) * d,
     wrapped: false,
     onWrap: onSwap,
-    onDone,
+    ...(onDone ? { onDone } : {}),
   };
 }
 

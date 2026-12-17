@@ -110,7 +110,7 @@ async function createKernel(
   const pipeline = await ctx.device.createComputePipelineAsync({
     label: name,
     layout: 'auto',
-    compute: { module, entryPoint, constants },
+    compute: { module, entryPoint, ...(constants ? { constants } : {}) },
   });
   const layout = pipeline.getBindGroupLayout(0);
   const bindGroups = bindingSets.map((set, i) =>
