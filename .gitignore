@@ -1,5 +1,6 @@
 node_modules
 dist
+tests/visual/output
 *.log
 
 # Local notes and settings, kept out of the repository
