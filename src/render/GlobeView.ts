@@ -6,16 +6,11 @@
 import * as THREE from 'three/webgpu';
 import {
   cameraPosition,
-  float,
   positionWorld,
-  select,
   texture,
   texture3D,
   uniform,
   varying,
-  vec4,
-  wgsl,
-  wgslFn,
 } from 'three/tsl';
 import type { GlobeConfig, LightConfig } from '../config';
 import type { KelpForest } from '../kelp/KelpForest';
@@ -23,8 +18,8 @@ import type { Reef } from '../reef/Reef';
 import { FluidSim, SURFACE_ISO } from '../sim/FluidSim';
 import { TLAS_PARAM } from '../rt/rt';
 import { TlasBinding } from '../rt/tlasBinding';
+import { createGlobePassMaterial, type GlobePass } from './globeMaterials';
 import { buildGlobeTextureBindings } from './globeTextures';
-import { envWGSL, globeHelpersWGSL, globeShadeWGSL } from './shaders';
 
 /** Where the backdrop's soft glow lies (a direction from the camera): behind the globe, where
  *  it rests in the middle of the view. Shared by the backdrop, its map and the globe, so the
@@ -133,50 +128,21 @@ export class GlobeView {
     const ww = sim.whitewater;
     const foamInputs = texBindings.foamOverride;
     const onDesktop = desktop !== null;
-    // pass: 'main' (the plain globe; marks pixels for the koi pass), 'koi' (redraws them, per
-    // sample, with the fish), 'kelp' (the kelp globe: one ray per pixel; marks the pixels near an
-    // edge) and 'kelpAA' (redraws those, one ray per MSAA sample, so edges are smoothed only
-    // where there are any); 'reef' and 'reefAA' likewise for the reef globe.
-    // 'foam': the sea foam globe (the plain pass's, with its water and its foam).
-    // hardware: trace with the ray tracing hardware (where the device has it).
-    type Pass = 'main' | 'koi' | 'kelp' | 'kelpAA' | 'reef' | 'reefAA' | 'foam';
-    const makeMaterial = (pass: Pass, hardware = rt !== null): THREE.MeshBasicNodeMaterial => {
-      const withKoi = pass === 'koi';
-      const withKelp = pass === 'kelp' || pass === 'kelpAA';
-      const withReef = pass === 'reef' || pass === 'reefAA';
-      const withClown = pass === 'reefAA';
-      const foam = pass === 'foam' ? { colour: foamColour, ...ww.look } : null;
-      // (The plain and sea foam passes, with MSAA: one ray an invocation, run once per sample, as
-      // the redrawing passes are. One of a pixel's samples gathers the water's light for all, in
-      // the koi's pass as in the plain one: a pixel the koi's pass draws in part gathers it once.)
-      const perSampleWater = perSample && (pass === 'main' || pass === 'foam');
-      const oneGather = perSampleWater || (perSample && pass === 'koi');
-      const shade = wgslFn(globeShadeWGSL(hardware, foam !== null, oneGather), [wgsl(envWGSL(light)), wgsl(globeHelpersWGSL(globe, light, withKoi, onDesktop, withKelp, withReef, withReef ? reefClarity : 1, withClown, hardware, foam))]);
-      const m = new THREE.MeshBasicNodeMaterial();
-      const redraw = pass === 'koi' || pass === 'kelpAA' || pass === 'reefAA';
-      const edges = pass === 'kelp' || pass === 'reef';
-      let passInputs = redraw || perSampleWater ? koiInputs : inputs;
-      if (withReef) passInputs = { ...passInputs, ...reefGrid };
-      if (foam) passInputs = { ...passInputs, ...foamInputs };
-      if (!hardware) passInputs = Object.fromEntries(Object.entries(passInputs).filter(([k]) => k !== TLAS_PARAM)) as typeof passInputs;
-      // (One variable: the depth and the colour both read the same trace.) Its w carries the
-      // pixel's coverage, plus 2 where the second pass must redraw it.
-      const traced = (shade(passInputs) as unknown as ReturnType<typeof vec4>).toVar('globesTraced');
-      const marked = traced.w.greaterThan(1.5);
-      const alpha = traced.w.sub(select(marked, float(2.0), float(0.0)));
-      m.colorNode = vec4(traced.xyz, onDesktop ? alpha : 1.0) as unknown as typeof m.colorNode;
-      if (pass === 'main' || edges) m.depthNode = select(marked, float(1.0), float(0.0)) as unknown as typeof m.depthNode;
-      if (redraw) {
-        m.depthFunc = THREE.LessDepth;
-        m.depthWrite = false;
-      }
-      if (onDesktop) {
-        // Clear around the globe: the colour is already weighted by coverage, written as is.
-        m.transparent = true;
-        m.blending = THREE.NoBlending;
-      }
-      return m;
+    const matCtx = {
+      globe,
+      light,
+      perSample,
+      onDesktop,
+      reefClarity,
+      foamColour,
+      foamLook: ww.look,
+      inputs,
+      koiInputs,
+      reefGrid,
+      foamInputs,
     };
+    const makeMaterial = (pass: GlobePass, hardware = rt !== null): THREE.MeshBasicNodeMaterial =>
+      createGlobePassMaterial(matCtx, pass, hardware);
 
     // Slightly larger than the glass so the analytic sphere is never clipped by tessellation.
     const geometry = new THREE.SphereGeometry(globe.outerRadius * 1.012, 128, 96);
@@ -197,7 +163,7 @@ export class GlobeView {
     this.setVariant('plain');
     if (rt) {
       // Each pass's software twin, drawn while the water churns (RtScene.tracing).
-      const passes: [THREE.Mesh, Pass][] = [[this.mainMesh, 'main'], [this.koiMesh, 'koi'], [this.kelpMesh, 'kelp'], [this.kelpAAMesh, 'kelpAA'], [this.reefMesh, 'reef'], [this.reefAAMesh, 'reefAA'], [this.foamMesh, 'foam']];
+      const passes: [THREE.Mesh, GlobePass][] = [[this.mainMesh, 'main'], [this.koiMesh, 'koi'], [this.kelpMesh, 'kelp'], [this.kelpAAMesh, 'kelpAA'], [this.reefMesh, 'reef'], [this.reefAAMesh, 'reefAA'], [this.foamMesh, 'foam']];
       this.tracers = {
         meshes: passes.map(([mesh]) => mesh),
         hardware: passes.map(([mesh]) => mesh.material as THREE.Material),

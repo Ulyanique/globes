@@ -122,19 +122,62 @@ export function generateFrondBlades(
     azimuth += Math.PI * (0.4 + 1.2 * rand());
     arc += 0.035 + 0.1 * rand() ** 1.6;
   }
-  blades.push({
-    frond: frondIndex,
-    attach: stipeNodes - 1,
-    azimuth,
-    angle: 0.05,
-    length: 0.13 + 0.06 * rand(),
-    halfWidth: 0.014 + 0.006 * rand(),
-    widest: 0.35 + 0.15 * rand(),
-    stalk: 0.25,
-    bladders: 0,
+    blades.push({
+      frond: frondIndex,
+      attach: stipeNodes - 1,
+      azimuth,
+      angle: 0.05,
+      length: 0.13 + 0.06 * rand(),
+      halfWidth: 0.014 + 0.006 * rand(),
+      widest: 0.35 + 0.15 * rand(),
+      stalk: 0.25,
+      bladders: 0,
     stalkLength: 0.008,
     seed: rand(),
     nodes: [],
   });
   return blades;
+}
+
+export interface KelpPrimCounts {
+  stipeNodes: number;
+  stipeSubdiv: number;
+  bladeNodes: number;
+  bladeRows: number;
+  bladeCols: number;
+  stalkPiece: number;
+  primStipe: number;
+  primBladder: number;
+  primBlade: number;
+}
+
+/** Packs stipe segment pieces, blade stalks, bladders, and cloth patches into a uint32 primitive list. */
+export function buildKelpPrimitives(
+  frondCount: number,
+  blades: readonly BladeSpec[],
+  bladeBase: number,
+  c: KelpPrimCounts,
+): Uint32Array {
+  const prims: number[] = [];
+  for (let f = 0; f < frondCount; f++) {
+    for (let i = 1; i < c.stipeNodes; i++) {
+      for (let piece = 0; piece < c.stipeSubdiv; piece++) {
+        prims.push(c.primStipe, f * c.stipeNodes + i - 1, f * c.stipeNodes + i, f | (piece << 16));
+      }
+    }
+  }
+  blades.forEach((b, j) => {
+    const first = bladeBase + j * c.bladeNodes;
+    const attach = b.frond * c.stipeNodes + b.attach;
+    prims.push(c.primStipe, attach, first, b.frond | (c.stalkPiece << 16));
+    for (let k = 0; k < b.bladders; k++) {
+      prims.push(c.primBladder, attach, first, j | (k << 16) | (b.bladders << 20));
+    }
+    for (let r = 0; r < c.bladeRows - 1; r++) {
+      for (let col = 0; col < 2; col++) {
+        prims.push(c.primBlade, first + 1 + r * c.bladeCols + col, first, j | (r << 16) | (col << 24));
+      }
+    }
+  });
+  return new Uint32Array(prims);
 }

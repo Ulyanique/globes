@@ -14,7 +14,7 @@
 
 import { mulberry32 } from '../math/random';
 import { add, cross, dot, len, mul, sub, unit as norm, type Vec3 } from '../math/vec3';
-import { BLADE_ROWS, bladeRowWidth, bladeShape, generateFrondBlades, plantsOf } from './kelpGeometry';
+import { BLADE_ROWS, bladeRowWidth, bladeShape, buildKelpPrimitives, generateFrondBlades, plantsOf } from './kelpGeometry';
 
 export { BLADE_ROWS, bladeRowWidth, bladeShape };
 
@@ -239,20 +239,16 @@ export function buildForest(radius: number, sandLevel: number, waterLevel: numbe
 
   // Primitives: every stipe link in STIPE_SUBDIV pieces along the curve, each blade's stalk,
   // its bladders, and its cloth in two patches (left and right half) per row.
-  const prims: number[] = [];
-  fronds.forEach((_, f) => {
-    for (let i = 1; i < STIPE_NODES; i++) {
-      for (let piece = 0; piece < STIPE_SUBDIV; piece++) prims.push(PRIM_STIPE, f * STIPE_NODES + i - 1, f * STIPE_NODES + i, f | (piece << 16));
-    }
-  });
-  blades.forEach((b, j) => {
-    const first = bladeBase + j * BLADE_NODES;
-    const attach = b.frond * STIPE_NODES + b.attach;
-    prims.push(PRIM_STIPE, attach, first, b.frond | (STALK_PIECE << 16));
-    for (let k = 0; k < b.bladders; k++) prims.push(PRIM_BLADDER, attach, first, j | (k << 16) | (b.bladders << 20));
-    for (let r = 0; r < BLADE_ROWS - 1; r++) {
-      for (let col = 0; col < 2; col++) prims.push(PRIM_BLADE, first + 1 + r * BLADE_COLS + col, first, j | (r << 16) | (col << 24));
-    }
+  const prims = buildKelpPrimitives(fronds.length, blades, bladeBase, {
+    stipeNodes: STIPE_NODES,
+    stipeSubdiv: STIPE_SUBDIV,
+    bladeNodes: BLADE_NODES,
+    bladeRows: BLADE_ROWS,
+    bladeCols: BLADE_COLS,
+    stalkPiece: STALK_PIECE,
+    primStipe: PRIM_STIPE,
+    primBladder: PRIM_BLADDER,
+    primBlade: PRIM_BLADE,
   });
 
   return {
@@ -266,6 +262,6 @@ export function buildForest(radius: number, sandLevel: number, waterLevel: numbe
     chain,
     aux,
     aux2,
-    prims: new Uint32Array(prims),
+    prims,
   };
 }
