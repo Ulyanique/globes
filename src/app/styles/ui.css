@@ -1,0 +1,173 @@
+/* ------------------------------------------------------------------ interface layer */
+
+.ui {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.55s ease, visibility 0s;
+}
+
+.ui button {
+  pointer-events: auto;
+}
+
+.ui[data-mode='loading'] {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.45s ease, visibility 0s 0.45s;
+}
+
+.icon {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+}
+
+/* Tips: an icon's name, shown above it on hover. */
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 1.3cqh);
+  padding: 0.7cqh 1.2cqh;
+  border-radius: 0.8cqh;
+  background: rgba(2, 14, 26, 0.78);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: max(1.35cqh, 11px);
+  font-weight: 560;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 0.5cqh);
+  transition: opacity 0.2s ease, transform 0.3s var(--ease);
+}
+
+[data-tip]:hover::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  transition-delay: 0.35s;
+}
+
+/* Top bar: the mark, and (in the desktop app) the way to put the globe on the desktop. Its tips
+   hang below. */
+
+.ui-top {
+  position: absolute;
+  top: 4.6cqh;
+  left: max(5.2cqh, env(safe-area-inset-left));
+  right: max(5.2cqh, env(safe-area-inset-right));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  display: flex;
+}
+
+.brand-mark {
+  width: max(3.3cqh, 22px);
+  height: max(3.3cqh, 22px);
+  color: var(--accent);
+  filter: drop-shadow(0 0 1.2cqh rgba(143, 227, 255, 0.35));
+}
+
+.ui-top [data-tip]::after {
+  top: calc(100% + 1.3cqh);
+  bottom: auto;
+  transform: translate(-50%, -0.5cqh);
+}
+
+.ui-top [data-tip]:hover::after {
+  transform: translate(-50%, 0);
+}
+
+.round[hidden] {
+  display: none;
+}
+
+/* On its way to the desktop: a ring turns round the button. */
+.round.is-busy::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+
+.round.is-busy::after {
+  display: none;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* The arrows: under the globe where it rests (the shell gives the foot of its outline, --x and
+   --y), and never lower than the stage's foot allows. */
+.nav {
+  position: absolute;
+  left: var(--x, 50%);
+  top: min(calc(var(--y, 80cqh) + 3.4cqh), calc(100cqh - max(4.6cqh, env(safe-area-inset-bottom)) - max(5.6cqh, 40px)));
+  display: flex;
+  gap: max(2.2cqh, 14px);
+  transform: translateX(-50%);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.round {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: max(5.6cqh, 40px);
+  height: max(5.6cqh, 40px);
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--glass);
+  color: var(--ink);
+  font-size: max(2.4cqh, 16px);
+  cursor: pointer;
+  backdrop-filter: blur(1.6cqh);
+  transition: background-color 0.2s ease, border-color 0.2s ease, opacity 0.2s ease, transform 0.2s ease;
+}
+
+.round:hover:not(:disabled) {
+  background: var(--glass-hover);
+  border-color: rgba(230, 236, 255, 0.5);
+}
+
+.round:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.round:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.round.is-busy:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+
+.ui :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}

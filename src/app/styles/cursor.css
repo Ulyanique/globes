@@ -1,0 +1,125 @@
+/* ------------------------------------------------------------------ the pointer (cursor.ts) */
+
+html.custom-cursor,
+html.custom-cursor * {
+  cursor: none !important;
+}
+
+.cursor {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+  overflow: hidden;
+  transition: opacity 0.3s ease;
+}
+
+.cursor.is-hidden,
+.cursor.is-idle {
+  opacity: 0;
+}
+
+.cursor.is-idle {
+  transition: opacity 0.8s ease;
+}
+
+.cursor-dot,
+.cursor-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+}
+
+.cursor-core {
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: #f2fdff;
+  box-shadow: 0 0 6px rgba(143, 227, 255, 0.9), 0 0 16px rgba(143, 227, 255, 0.35);
+  transition: transform 0.3s var(--ease), opacity 0.25s ease;
+}
+
+.cursor-circle {
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.25px solid rgba(206, 244, 255, 0.55);
+  background: rgba(143, 227, 255, 0);
+  box-shadow: 0 0 12px rgba(143, 227, 255, 0.14), inset 0 0 8px rgba(143, 227, 255, 0.1);
+  transition: transform 0.4s var(--ease), background-color 0.25s ease, border-color 0.25s ease;
+}
+
+.cursor-tilt,
+.cursor-spin {
+  position: absolute;
+  width: 64px;
+  height: 64px;
+  margin: -32px 0 0 -32px;
+  color: rgba(214, 246, 255, 0.85);
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 0.3s ease, transform 0.4s var(--ease);
+}
+
+.cursor[data-state='press'] .cursor-circle {
+  transform: scale(1.4);
+  background: rgba(143, 227, 255, 0.1);
+  border-color: rgba(222, 248, 255, 0.85);
+}
+
+.cursor[data-state='press'] .cursor-core {
+  transform: scale(0.5);
+}
+
+.cursor[data-state='globe'] .cursor-circle {
+  transform: scale(1.3);
+}
+
+.cursor[data-state='hold'] .cursor-circle {
+  transform: scale(1.1);
+  background: rgba(143, 227, 255, 0.12);
+  border-color: rgba(222, 248, 255, 0.85);
+}
+
+.cursor[data-state='globe']:not(.is-turn) .cursor-tilt,
+.cursor[data-state='hold']:not(.is-turn) .cursor-tilt,
+.cursor[data-state='globe'].is-turn .cursor-spin,
+.cursor[data-state='hold'].is-turn .cursor-spin {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.cursor[data-state='hold'] .cursor-tilt,
+.cursor[data-state='hold'] .cursor-spin {
+  transform: scale(0.92);
+}
+
+.cursor.is-down .cursor-circle {
+  transform: scale(0.8);
+}
+
+.cursor-ripple {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1px solid rgba(206, 244, 255, 0.7);
+  animation: cursor-ripple 0.8s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+}
+
+@keyframes cursor-ripple {
+  from {
+    transform: scale(0.5);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}

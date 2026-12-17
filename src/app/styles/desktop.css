@@ -1,0 +1,40 @@
+@media (prefers-reduced-motion: reduce) {
+  .ui,
+  .toast,
+  .splash,
+  .cursor,
+  .cursor-core,
+  .cursor-circle,
+  .cursor-tilt,
+  .cursor-spin {
+    transition-duration: 0.01s;
+  }
+  .splash-bar::after {
+    animation-duration: 3s;
+  }
+  .cursor-ripple {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------------ a globe on the desktop */
+
+/* The window is clear: only the globe is drawn, over whatever is behind it. */
+html.desktop,
+html.desktop body,
+html.desktop #app {
+  background: transparent;
+}
+
+html.desktop #stage {
+  background: transparent;
+}
+
+html.desktop #stage canvas {
+  opacity: 0;
+  transition: opacity 0.9s ease;
+}
+
+html.desktop #stage canvas.is-live {
+  opacity: 1;
+}

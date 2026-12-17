@@ -1,0 +1,51 @@
+/* Globes app: the stage fills the window, whatever its shape or size (a phone held upright to
+   an 8K ultrawide), with the interface over the live globe. Sizes are in stage units (cqh:
+   hundredths of its height, as the globe's own size is), so the layout scales with the window. */
+
+:root {
+  --ink: #f1f8ff;
+  --ink-2: rgba(222, 238, 252, 0.78);
+  --line: rgba(168, 214, 245, 0.17);
+  --line-strong: rgba(186, 226, 252, 0.33);
+  --glass: rgba(3, 24, 40, 0.4);
+  --glass-hover: rgba(8, 48, 74, 0.55);
+  --accent: #8fe3ff;
+  --backdrop: #01060d;
+  --font: 'Inter Variable', 'Inter', 'Segoe UI Variable', 'SF Pro Display', 'Noto Sans', system-ui, sans-serif;
+  --ease: cubic-bezier(0.16, 0.84, 0.3, 1);
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--backdrop);
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+  background: var(--backdrop);
+}
+
+#stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  container-type: size;
+  background: #03111d;
+  font-family: var(--font);
+  font-feature-settings: 'cv11', 'ss01';
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+#stage canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  touch-action: none;
+}
