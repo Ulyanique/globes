@@ -47,10 +47,12 @@ settings.
 
 ```sh
 npm install
-npm run dev     # the Electron app (Vite runs inside it, with hot reload)
-npm run web     # a Vite dev server: open the address it prints in a WebGPU browser
-npm run build   # typecheck, then build the static site into dist/
-npm start       # build, then run the Electron app from dist/
+npm run dev       # the Electron app (Vite runs inside it, with hot reload)
+npm run web       # a Vite dev server: open the address it prints in a WebGPU browser
+npm run typecheck # TypeScript strict typecheck (tsc --noEmit)
+npm test          # unit, architecture (cycle-free), and WGSL snapshot tests
+npm run build     # typecheck, then build the static site into dist/
+npm start         # build, then run the Electron app from dist/
 ```
 
 ## Controls
@@ -92,8 +94,9 @@ software until the water calms. `?rt=0` turns it off.
 ## How it works
 
 [`docs/architecture.md`](docs/architecture.md) is the design log: the solver, the sand,
-caustics, rendering, hardware ray tracing, each globe, the app, and the performance lessons
-learned along the way.
+caustics, rendering, hardware ray tracing, each globe, the modular TypeScript layout (`123`
+modules under `src/`, all under 250 lines with zero circular runtime imports), and the
+performance lessons learned along the way.
 
 Built with [three.js](https://threejs.org) (its WebGPU renderer), [Vite](https://vite.dev),
 [Electron](https://www.electronjs.org) and the [Inter](https://rsms.me/inter/) typeface.
