@@ -1,6 +1,6 @@
 // Kelp grove layout, plant scatter, and blade outline helpers.
 
-import type { Vec3 } from '../math/vec3';
+import { add, cross, dot, len, mul, sub, unit as norm, type Vec3 } from '../math/vec3';
 
 
 export const BLADE_ROWS = 7;
@@ -180,4 +180,35 @@ export function buildKelpPrimitives(
     }
   });
   return new Uint32Array(prims);
+}
+
+/** Populates each blade's resting node chain out from its stipe attachment inside the glass. */
+export function populateBladeNodes(
+  blades: readonly BladeSpec[],
+  fronds: readonly { nodes: readonly Vec3[] }[],
+  stipeNodes: number,
+  radius: number,
+): void {
+  for (const b of blades) {
+    const st = fronds[b.frond].nodes;
+    const i = b.attach;
+    const t = norm(sub(st[Math.min(i + 1, stipeNodes - 1)], st[Math.max(i - 1, 0)]));
+    const ref: Vec3 = Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const s1 = norm(cross(t, ref));
+    const s2 = cross(t, s1);
+    const out = add(mul(s1, Math.cos(b.azimuth)), mul(s2, Math.sin(b.azimuth)));
+    const dir = norm(add(mul(t, Math.cos(b.angle)), mul(out, Math.sin(b.angle))));
+    let width = cross(t, out);
+    width = norm(sub(width, mul(dir, dot(width, dir))));
+    const base = add(st[i], mul(dir, b.stalkLength));
+    b.nodes.push(base);
+    const seg = b.length / (BLADE_ROWS - 1);
+    for (let r = 0; r < BLADE_ROWS; r++) {
+      let c = add(base, mul(dir, r * seg));
+      const rc = len(c);
+      if (rc > radius - 0.03) c = mul(c, (radius - 0.03) / rc);
+      const hw = b.halfWidth * bladeRowWidth(r, b.widest, b.stalk);
+      b.nodes.push(sub(c, mul(width, hw)), c, add(c, mul(width, hw)));
+    }
+  }
 }

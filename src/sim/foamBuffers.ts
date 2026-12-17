@@ -82,3 +82,41 @@ export function createFoamResources(device: GPUDevice, sz: FoamResourceSizes): F
     }),
   };
 }
+
+export type FoamResource = GPUBuffer | GPUTextureView | GPUSampler;
+export interface FoamKernel {
+  pipeline: GPUComputePipeline;
+  groups: GPUBindGroup[];
+}
+
+/** Compiles the foam WGSL module and builds every compute pipeline and parity/mip bind group. */
+export async function buildFoamKernels(
+  device: GPUDevice,
+  code: string,
+  entries: readonly [string, number[], Record<number, FoamResource>[]?][],
+  sets: Record<number, FoamResource>[],
+): Promise<Record<string, FoamKernel>> {
+  const module = device.createShaderModule({ label: 'foam', code });
+  const info = await module.getCompilationInfo();
+  const errors = info.messages.filter((m) => m.type === 'error');
+  if (errors.length) {
+    throw new Error(`WGSL error in the foam:\n${errors.map((m) => `  line ${m.lineNum}:${m.linePos} ${m.message}`).join('\n')}`);
+  }
+  const make = async (name: string, used: number[], groupSets: Record<number, FoamResource>[] = sets): Promise<FoamKernel> => {
+    const pipeline = await device.createComputePipelineAsync({ label: name, layout: 'auto', compute: { module, entryPoint: name } });
+    const layout = pipeline.getBindGroupLayout(0);
+    const groups = groupSets.map((set, i) =>
+      device.createBindGroup({
+        label: `${name} #${i}`,
+        layout,
+        entries: used.map((n) => {
+          const r = set[n];
+          return { binding: n, resource: r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler) };
+        }),
+      }),
+    );
+    return { pipeline, groups };
+  };
+  const built = await Promise.all(entries.map(([name, used, groupSets]) => make(name, used, groupSets)));
+  return Object.fromEntries(entries.map(([name], i) => [name, built[i]]));
+}

@@ -18,7 +18,7 @@ import type { Reef } from '../reef/Reef';
 import { FluidSim, SURFACE_ISO } from '../sim/FluidSim';
 import { TLAS_PARAM } from '../rt/rt';
 import { TlasBinding } from '../rt/tlasBinding';
-import { createGlobePassMaterial, type GlobePass } from './globeMaterials';
+import { buildGlobePassMeshes, createGlobePassMaterial, type GlobePass } from './globeMaterials';
 import { buildGlobeTextureBindings } from './globeTextures';
 
 /** Where the backdrop's soft glow lies (a direction from the camera): behind the globe, where
@@ -144,30 +144,22 @@ export class GlobeView {
     const makeMaterial = (pass: GlobePass, hardware = rt !== null): THREE.MeshBasicNodeMaterial =>
       createGlobePassMaterial(matCtx, pass, hardware);
 
-    // Slightly larger than the glass so the analytic sphere is never clipped by tessellation.
-    const geometry = new THREE.SphereGeometry(globe.outerRadius * 1.012, 128, 96);
-    this.mesh = new THREE.Group();
-    this.mainMesh = new THREE.Mesh(geometry, makeMaterial('main'));
-    this.koiMesh = new THREE.Mesh(geometry, makeMaterial('koi'));
-    this.kelpMesh = new THREE.Mesh(geometry, makeMaterial('kelp'));
-    this.kelpAAMesh = new THREE.Mesh(geometry, makeMaterial('kelpAA'));
-    this.reefMesh = new THREE.Mesh(geometry, makeMaterial('reef'));
-    this.reefAAMesh = new THREE.Mesh(geometry, makeMaterial('reefAA'));
-    this.foamMesh = new THREE.Mesh(geometry, makeMaterial('foam'));
-    for (const m of [this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, this.foamMesh]) m.frustumCulled = false;
-    this.koiMesh.renderOrder = 1;
-    this.kelpAAMesh.renderOrder = 1;
-    this.reefAAMesh.renderOrder = 1;
+    const meshes = buildGlobePassMeshes(globe.outerRadius, makeMaterial);
+    this.mesh = meshes.group;
+    this.mainMesh = meshes.mainMesh;
+    this.koiMesh = meshes.koiMesh;
+    this.kelpMesh = meshes.kelpMesh;
+    this.kelpAAMesh = meshes.kelpAAMesh;
+    this.reefMesh = meshes.reefMesh;
+    this.reefAAMesh = meshes.reefAAMesh;
+    this.foamMesh = meshes.foamMesh;
     this.perSample = perSample;
-    this.mesh.add(this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, this.foamMesh);
     this.setVariant('plain');
     if (rt) {
-      // Each pass's software twin, drawn while the water churns (RtScene.tracing).
-      const passes: [THREE.Mesh, GlobePass][] = [[this.mainMesh, 'main'], [this.koiMesh, 'koi'], [this.kelpMesh, 'kelp'], [this.kelpAAMesh, 'kelpAA'], [this.reefMesh, 'reef'], [this.reefAAMesh, 'reefAA'], [this.foamMesh, 'foam']];
       this.tracers = {
-        meshes: passes.map(([mesh]) => mesh),
-        hardware: passes.map(([mesh]) => mesh.material as THREE.Material),
-        software: passes.map(([, pass]) => makeMaterial(pass, false)),
+        meshes: meshes.passes.map(([mesh]) => mesh),
+        hardware: meshes.passes.map(([mesh]) => mesh.material as THREE.Material),
+        software: meshes.passes.map(([, pass]) => makeMaterial(pass, false)),
         drawn: true,
       };
       if (import.meta.env.DEV) {

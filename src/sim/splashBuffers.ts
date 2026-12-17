@@ -57,3 +57,38 @@ export function createSplashResources(device: GPUDevice, d: SplashResourceDims):
   });
   return { ctrl, buffers, uniform, grid, drops };
 }
+
+export type SplashResource = GPUBuffer | GPUTextureView | GPUSampler;
+export interface SplashKernel {
+  pipeline: GPUComputePipeline;
+  group: GPUBindGroup;
+}
+
+/** Compiles the splash WGSL module and builds every compute pipeline and bind group. */
+export async function buildSplashKernels(
+  device: GPUDevice,
+  code: string,
+  entries: readonly [string, number[]][],
+  res: Record<number, SplashResource>,
+): Promise<Record<string, SplashKernel>> {
+  const module = device.createShaderModule({ label: 'splash', code });
+  const info = await module.getCompilationInfo();
+  const errors = info.messages.filter((m) => m.type === 'error');
+  if (errors.length) {
+    throw new Error(`WGSL error in the splash:\n${errors.map((m) => `  line ${m.lineNum}:${m.linePos} ${m.message}`).join('\n')}`);
+  }
+  const make = async (name: string, used: number[]): Promise<SplashKernel> => {
+    const pipeline = await device.createComputePipelineAsync({ label: name, layout: 'auto', compute: { module, entryPoint: name } });
+    const group = device.createBindGroup({
+      label: name,
+      layout: pipeline.getBindGroupLayout(0),
+      entries: used.map((n) => {
+        const r = res[n];
+        return { binding: n, resource: r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler) };
+      }),
+    });
+    return { pipeline, group };
+  };
+  const built = await Promise.all(entries.map(([name, used]) => make(name, used)));
+  return Object.fromEntries(entries.map(([name], i) => [name, built[i]]));
+}

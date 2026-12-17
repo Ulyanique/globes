@@ -18,7 +18,7 @@ import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import splashWGSL from './shaders/splash.wgsl?raw';
 import { FOAM_QUEUE } from './Foam';
-import { createSplashResources } from './splashBuffers';
+import { buildSplashKernels, createSplashResources, type SplashKernel, type SplashResource } from './splashBuffers';
 import {
   SPLASH_KERNEL_ENTRIES,
   encodeSplashClear,
@@ -60,13 +60,6 @@ const BUBBLE_K = [0.5, 0.12, 0.75, 0];
  *  world units^2/s; -). */
 const WET_K = [4000, 0.0008, 0.0085, 0.03];
 const DROP_K = [0.35, 0.15, 3.3e-8, 0];
-
-interface SplashKernel {
-  pipeline: GPUComputePipeline;
-  group: GPUBindGroup;
-}
-
-type Resource = GPUBuffer | GPUTextureView | GPUSampler;
 
 export class Splash {
   /** The renderer's grid of bubbles and spray (rgba32float, 3D): per cell SPLASH_K spheres (x, y,
@@ -133,13 +126,8 @@ export class Splash {
    *  before the forces), its density field, the sand; and the queue g2p.wgsl fills, with its count
    *  (Foam.ts's). */
   async init(params: GPUBuffer, gridVel: GPUBuffer, gridVelOld: GPUBuffer, field: GPUBuffer, sand: GPUTextureView, sandSampler: GPUSampler, queue: GPUBuffer, queueCount: GPUBuffer): Promise<void> {
-    const d = this.device;
     const b = this.buffers;
-    const module = d.createShaderModule({ label: 'splash', code: `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${splashWGSL}` });
-    const info = await module.getCompilationInfo();
-    const errors = info.messages.filter((m) => m.type === 'error');
-    if (errors.length) throw new Error(`WGSL error in the splash:\n${errors.map((m) => `  line ${m.lineNum}:${m.linePos} ${m.message}`).join('\n')}`);
-    const res: Record<number, Resource> = {
+    const res: Record<number, SplashResource> = {
       0: params,
       1: queue,
       2: gridVel,
@@ -160,22 +148,12 @@ export class Splash {
       21: this.grid.createView(),
       22: this.drops.createView(),
     };
-    // (Each kernel's bindings, as it uses them.)
-    const entries = SPLASH_KERNEL_ENTRIES;
-    const make = async (name: string, used: number[]): Promise<SplashKernel> => {
-      const pipeline = await d.createComputePipelineAsync({ label: name, layout: 'auto', compute: { module, entryPoint: name } });
-      const group = d.createBindGroup({
-        label: name,
-        layout: pipeline.getBindGroupLayout(0),
-        entries: used.map((n) => {
-          const r = res[n];
-          return { binding: n, resource: r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler) };
-        }),
-      });
-      return { pipeline, group };
-    };
-    const built = await Promise.all(entries.map(([name, used]) => make(name, used)));
-    this.kernels = Object.fromEntries(entries.map(([name], i) => [name, built[i]]));
+    this.kernels = await buildSplashKernels(
+      this.device,
+      `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${splashWGSL}`,
+      SPLASH_KERNEL_ENTRIES,
+      res,
+    );
   }
 
   private writeUniform(dt: number, time: number): void {

@@ -245,3 +245,51 @@ export function stepSpecks(s: SpeckStepInput): void {
     );
   }
 }
+
+export interface PuffBasis {
+  rx: number;
+  ry: number;
+  rz: number;
+  ux: number;
+  uy: number;
+  uz: number;
+  fx: number;
+  fy: number;
+  fz: number;
+  tanHalf: number;
+}
+
+/** Pushes water outward around (x, y) on the stage and sets nearby specks tumbling. */
+export function applySpeckPuff(
+  count: number,
+  x: number,
+  y: number,
+  radius: number,
+  speed: number,
+  spinAmp: number,
+  vel: Float32Array,
+  spin: Float32Array,
+  stageX: Float32Array,
+  stageY: Float32Array,
+  depth: Float32Array,
+  e: PuffBasis,
+  gauss: () => number,
+): void {
+  for (let i = 0; i < count; i++) {
+    if (stageX[i] < 0) continue;
+    const dx = stageX[i] - x;
+    const dy = stageY[i] - y;
+    const r = Math.hypot(dx, dy);
+    if (r >= radius) continue;
+    const f = (1 - r / radius) ** 2;
+    const span = 2 * depth[i] * e.tanHalf;
+    const s = (f * speed * span) / Math.max(r, 1e-3);
+    const i3 = 3 * i;
+    vel[i3] += s * (dx * e.rx - dy * e.ux) + 0.4 * f * speed * span * e.fx;
+    vel[i3 + 1] += s * (dx * e.ry - dy * e.uy) + 0.4 * f * speed * span * e.fy;
+    vel[i3 + 2] += s * (dx * e.rz - dy * e.uz) + 0.4 * f * speed * span * e.fz;
+    spin[i3] += f * spinAmp * gauss();
+    spin[i3 + 1] += f * spinAmp * gauss();
+    spin[i3 + 2] += f * spinAmp * gauss();
+  }
+}

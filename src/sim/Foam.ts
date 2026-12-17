@@ -24,7 +24,7 @@
 import commonWGSL from './shaders/common.wgsl?raw';
 import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import { applyCsvParams, parseNonNegParam } from './query';
-import { createFoamResources } from './foamBuffers';
+import { buildFoamKernels, createFoamResources, type FoamKernel, type FoamResource } from './foamBuffers';
 import {
   FOAM_KERNEL_ENTRIES,
   encodeFoamMap,
@@ -75,14 +75,6 @@ const BUBBLE_RATE = 2.0;
 const BOIL_CHANCE = 0.03;
 /** The water a particle stood for when the surf's rates were set (8 cm cells of 8), m^3. */
 const DESIGN_VOLUME = (0.08 * 0.08 * 0.08) / 8;
-
-interface FoamKernel {
-  pipeline: GPUComputePipeline;
-  /** By the frame's parity (Foam.cur): its pools in and out (or, for the map's levels, by level). */
-  groups: GPUBindGroup[];
-}
-
-type Resource = GPUBuffer | GPUTextureView | GPUSampler;
 
 export class Foam {
   /** The foam map (rgba8unorm, MIPS levels, FOAM_MAP_N a side, over the glass's square in x and
@@ -177,15 +169,10 @@ export class Foam {
   /** The kernels, bound to the water's: its parameters, its grid's velocities (projected, and
    *  before the forces), its density field and the sand. */
   async init(params: GPUBuffer, gridVel: GPUBuffer, gridVelOld: GPUBuffer, field: GPUBuffer, sand: GPUTextureView, sandSampler: GPUSampler): Promise<void> {
-    const d = this.device;
     const b = this.buffers;
-    const module = d.createShaderModule({ label: 'foam', code: `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${foamWGSL}` });
-    const info = await module.getCompilationInfo();
-    const errors = info.messages.filter((m) => m.type === 'error');
-    if (errors.length) throw new Error(`WGSL error in the foam:\n${errors.map((m) => `  line ${m.lineNum}:${m.linePos} ${m.message}`).join('\n')}`);
     const mip = (l: number) => this.map.createView({ baseMipLevel: l, mipLevelCount: 1 });
     // Every kernel's bindings, by the frame's parity (its bubbles' and boils' buffers in and out).
-    const res = (p: number): Record<number, Resource> => ({
+    const res = (p: number): Record<number, FoamResource> => ({
       0: params,
       1: this.queue,
       2: gridVel,
@@ -212,30 +199,17 @@ export class Foam {
       24: this.particles.createView(),
       25: this.binTex.createView(),
     });
-    const sets = [res(0), res(1)];
-    const make = async (name: string, used: number[], groupSets: Record<number, Resource>[] = sets): Promise<FoamKernel> => {
-      const pipeline = await d.createComputePipelineAsync({ label: name, layout: 'auto', compute: { module, entryPoint: name } });
-      const layout = pipeline.getBindGroupLayout(0);
-      const groups = groupSets.map((set, i) =>
-        d.createBindGroup({
-          label: `${name} #${i}`,
-          layout,
-          entries: used.map((n) => {
-            const r = set[n];
-            return { binding: n, resource: r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler) };
-          }),
-        }),
-      );
-      return { pipeline, groups };
-    };
-    // (Each kernel's bindings, as it uses them.)
     const mipSets = Array.from({ length: MIPS - 1 }, (_, l) => ({ 21: mip(l + 1), 23: mip(l) }));
-    const entries: [string, number[], Record<number, Resource>[]?][] = [
+    const entries: [string, number[], Record<number, FoamResource>[]?][] = [
       ...FOAM_KERNEL_ENTRIES,
       ['wwFoamMip', [21, 23], mipSets],
     ];
-    const built = await Promise.all(entries.map(([name, used, groupSets]) => make(name, used, groupSets)));
-    this.kernels = Object.fromEntries(entries.map(([name], i) => [name, built[i]]));
+    this.kernels = await buildFoamKernels(
+      this.device,
+      `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${foamWGSL}`,
+      entries,
+      [res(0), res(1)],
+    );
   }
 
   private writeUniform(dt: number, time: number): void {

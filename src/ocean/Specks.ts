@@ -16,6 +16,7 @@ import { OCEAN_SUN } from '../render/shaders';
 import { Currents } from './Currents';
 import { createSpeckVisual } from './speckMaterial';
 import {
+  applySpeckPuff,
   initSpeckTraits,
   projectGlobeDisc,
   scatterSpecks,
@@ -129,27 +130,10 @@ export class Specks {
   /** A press at (x, y) on the stage: the water there is pushed outwards a little, and the specks
    *  in it set tumbling (they glint as they turn). */
   puff(x: number, y: number): void {
-    const { vel, spin, stageX, stageY, depth } = this;
-    const e = this.lastBasis;
-    for (let i = 0; i < this.count; i++) {
-      if (stageX[i] < 0) continue;
-      const dx = stageX[i] - x;
-      const dy = stageY[i] - y;
-      const r = Math.hypot(dx, dy);
-      if (r >= PUFF_RADIUS) continue;
-      const f = (1 - r / PUFF_RADIUS) ** 2;
-      // Outward on the screen at the speck's own depth (so it moves as far on screen whatever its
-      // depth), and a little away, into the water.
-      const span = 2 * depth[i] * e.tanHalf;
-      const s = (f * PUFF_SPEED * span) / Math.max(r, 1e-3);
-      const i3 = 3 * i;
-      vel[i3] += s * (dx * e.rx - dy * e.ux) + 0.4 * f * PUFF_SPEED * span * e.fx;
-      vel[i3 + 1] += s * (dx * e.ry - dy * e.uy) + 0.4 * f * PUFF_SPEED * span * e.fy;
-      vel[i3 + 2] += s * (dx * e.rz - dy * e.uz) + 0.4 * f * PUFF_SPEED * span * e.fz;
-      spin[i3] += f * PUFF_SPIN * this.gauss();
-      spin[i3 + 1] += f * PUFF_SPIN * this.gauss();
-      spin[i3 + 2] += f * PUFF_SPIN * this.gauss();
-    }
+    applySpeckPuff(
+      this.count, x, y, PUFF_RADIUS, PUFF_SPEED, PUFF_SPIN,
+      this.vel, this.spin, this.stageX, this.stageY, this.depth, this.lastBasis, this.gauss,
+    );
   }
 
   /**

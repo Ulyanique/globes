@@ -13,8 +13,16 @@
 // rest (globe upright), world units (the glass radius is ~1).
 
 import { mulberry32 } from '../math/random';
-import { add, cross, dot, len, mul, sub, unit as norm, type Vec3 } from '../math/vec3';
-import { BLADE_ROWS, bladeRowWidth, bladeShape, buildKelpPrimitives, generateFrondBlades, plantsOf } from './kelpGeometry';
+import { add, dot, len, mul, sub, unit as norm, type Vec3 } from '../math/vec3';
+import {
+  BLADE_ROWS,
+  bladeRowWidth,
+  bladeShape,
+  buildKelpPrimitives,
+  generateFrondBlades,
+  plantsOf,
+  populateBladeNodes,
+} from './kelpGeometry';
 
 export { BLADE_ROWS, bladeRowWidth, bladeShape };
 
@@ -171,28 +179,7 @@ export function buildForest(radius: number, sandLevel: number, waterLevel: numbe
   // Blade particles: the stalk's end out from the stipe at the blade's angle (round the stipe
   // at its azimuth), then the cloth laid flat along the same direction, its width round the
   // stipe.
-  for (const b of blades) {
-    const st = fronds[b.frond].nodes;
-    const i = b.attach;
-    const t = norm(sub(st[Math.min(i + 1, STIPE_NODES - 1)], st[Math.max(i - 1, 0)]));
-    const ref: V3 = Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-    const s1 = norm(cross(t, ref));
-    const s2 = cross(t, s1);
-    const out = add(mul(s1, Math.cos(b.azimuth)), mul(s2, Math.sin(b.azimuth)));
-    const dir = norm(add(mul(t, Math.cos(b.angle)), mul(out, Math.sin(b.angle))));
-    let width = cross(t, out);
-    width = norm(sub(width, mul(dir, dot(width, dir))));
-    const base = add(st[i], mul(dir, b.stalkLength));
-    b.nodes.push(base);
-    const seg = b.length / (BLADE_ROWS - 1);
-    for (let r = 0; r < BLADE_ROWS; r++) {
-      let c = add(base, mul(dir, r * seg));
-      const rc = len(c);
-      if (rc > radius - 0.03) c = mul(c, (radius - 0.03) / rc);
-      const hw = b.halfWidth * bladeRowWidth(r, b.widest, b.stalk);
-      b.nodes.push(sub(c, mul(width, hw)), c, add(c, mul(width, hw)));
-    }
-  }
+  populateBladeNodes(blades, fronds, STIPE_NODES, radius);
 
   const stipeCount = fronds.length;
   const bladeCount = blades.length;

@@ -62,3 +62,46 @@ export function createGlobePassMaterial(
   }
   return m;
 }
+
+export interface GlobePassMeshes {
+  group: THREE.Group;
+  mainMesh: THREE.Mesh;
+  koiMesh: THREE.Mesh;
+  kelpMesh: THREE.Mesh;
+  kelpAAMesh: THREE.Mesh;
+  reefMesh: THREE.Mesh;
+  reefAAMesh: THREE.Mesh;
+  foamMesh: THREE.Mesh;
+  passes: [THREE.Mesh, GlobePass][];
+}
+
+/** Builds all seven pass meshes over a slightly oversized sphere so the analytic globe never clips. */
+export function buildGlobePassMeshes(
+  outerRadius: number,
+  makeMaterial: (pass: GlobePass, hardware?: boolean) => THREE.MeshBasicNodeMaterial,
+): GlobePassMeshes {
+  const geometry = new THREE.SphereGeometry(outerRadius * 1.012, 128, 96);
+  const group = new THREE.Group();
+  const mainMesh = new THREE.Mesh(geometry, makeMaterial('main'));
+  const koiMesh = new THREE.Mesh(geometry, makeMaterial('koi'));
+  const kelpMesh = new THREE.Mesh(geometry, makeMaterial('kelp'));
+  const kelpAAMesh = new THREE.Mesh(geometry, makeMaterial('kelpAA'));
+  const reefMesh = new THREE.Mesh(geometry, makeMaterial('reef'));
+  const reefAAMesh = new THREE.Mesh(geometry, makeMaterial('reefAA'));
+  const foamMesh = new THREE.Mesh(geometry, makeMaterial('foam'));
+  const passes: [THREE.Mesh, GlobePass][] = [
+    [mainMesh, 'main'],
+    [koiMesh, 'koi'],
+    [kelpMesh, 'kelp'],
+    [kelpAAMesh, 'kelpAA'],
+    [reefMesh, 'reef'],
+    [reefAAMesh, 'reefAA'],
+    [foamMesh, 'foam'],
+  ];
+  for (const [m] of passes) m.frustumCulled = false;
+  koiMesh.renderOrder = 1;
+  kelpAAMesh.renderOrder = 1;
+  reefAAMesh.renderOrder = 1;
+  group.add(mainMesh, koiMesh, kelpMesh, kelpAAMesh, reefMesh, reefAAMesh, foamMesh);
+  return { group, mainMesh, koiMesh, kelpMesh, kelpAAMesh, reefMesh, reefAAMesh, foamMesh, passes };
+}
