@@ -138,6 +138,8 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
   // ?aa=1 traces one ray per pixel instead of four (cheaper, aliased waterline).
   const samples = positiveParam(params.get('aa'), LITE ? 1 : 4);
   const globe = new GlobeView(sim, o.globe, o.light, koi.texture, samples, ocean ? { ocean: ocean.map.texture } : { desktop: o.desk! }, kelp, reef, clowns.texture, GLOBES.find((g) => g.reef)?.clarity, GLOBES.find((g) => g.foam)?.waterColour);
+  const initial = unsupported(o.start) ? GLOBES[0] : o.start;
+  globe.setVariant(initial.kelp ? 'kelp' : initial.reef ? 'reef' : initial.foam ? 'foam' : 'plain');
   scene.add(globe.mesh);
   // Before the first frame, behind the splash: the water settles, and meanwhile every globe's
   // pipelines are built (and the software tracers' where the device traces in hardware).

@@ -268,10 +268,10 @@ describe('visual browser checks (@sparticuz/chromium)', { skip: !hasDist && 'dis
       assert.equal(cap.error, undefined, cap.error);
       assert.equal(cap.w, 320);
       assert.equal(cap.h, 180);
+      fs.writeFileSync(path.join(outDir, 'webgpu-live.png'), Buffer.from(cap.dataUrl.split(',')[1], 'base64'));
       assert.ok(cap.maxLum - cap.minLum > 15, `expected non-uniform WebGPU output, got lum ${cap.minLum}..${cap.maxLum}`);
       assert.ok(cap.uniqueColors > 24, `expected detailed WebGPU output, got ${cap.uniqueColors} coarse colors`);
       assert.ok(cap.globeContrast > 20, `expected a centered glass globe, got contrast ${cap.globeContrast.toFixed(1)}`);
-      fs.writeFileSync(path.join(outDir, 'webgpu-live.png'), Buffer.from(cap.dataUrl.split(',')[1], 'base64'));
       assert.ok(consoleWarnings.some((w) => w.includes('kelp simulation disabled')));
       assert.deepEqual(consoleErrors, []);
     } else {
