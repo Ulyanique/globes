@@ -18,6 +18,21 @@ import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import splashWGSL from './shaders/splash.wgsl?raw';
 import { FOAM_QUEUE } from './Foam';
+import { readCtrlWords } from './foamConstants';
+import {
+  buildSplashKernels,
+  buildSplashResourceMap,
+  createSplashResources,
+  type SplashKernel,
+} from './splashBuffers';
+import {
+  SPLASH_KERNEL_ENTRIES,
+  encodeSplashClear,
+  encodeSplashPasses,
+  parseSplashStats,
+  writeSplashUniform,
+} from './splashParams';
+import { applyCsvParams, parseCsvParams } from './query';
 
 /** The pools' room (each has two halves: this frame's and the next's). */
 const BUBBLE_CAP = 1 << 13;
@@ -51,13 +66,6 @@ const BUBBLE_K = [0.5, 0.12, 0.75, 0];
  *  world units^2/s; -). */
 const WET_K = [4000, 0.0008, 0.0085, 0.03];
 const DROP_K = [0.35, 0.15, 3.3e-8, 0];
-
-interface SplashKernel {
-  pipeline: GPUComputePipeline;
-  group: GPUBindGroup;
-}
-
-type Resource = GPUBuffer | GPUTextureView | GPUSampler;
 
 export class Splash {
   /** The renderer's grid of bubbles and spray (rgba32float, 3D): per cell SPLASH_K spheres (x, y,
@@ -94,126 +102,69 @@ export class Splash {
     share: number,
   ) {
     const q = new URLSearchParams(location.search);
-    const scale = (q.get('splash') ?? '').split(',').map((v) => (v === '' || !Number.isFinite(Number(v)) ? 1 : Number(v)));
+    const scale = parseCsvParams(q.get('splash'), 2, 0);
     this.bubbleRate = BUBBLE_RATE * share * (scale[0] ?? 1);
     this.sprayRate = SPRAY_RATE * share * (scale[1] ?? 1);
-    const tune = q.get('drops')?.split(',') ?? [];
-    tune.forEach((v, i) => {
-      if (v === '' || !Number.isFinite(Number(v))) return;
-      if (i < 3) this.wetK[i] = Number(v);
-      else if (i < 6) this.dropK[i - 3] = Number(v);
+    const dropsRaw = q.get('drops');
+    applyCsvParams(this.wetK, dropsRaw, 0, 0, 3);
+    applyCsvParams(this.dropK, dropsRaw, 0, 3, 3);
+    const res = createSplashResources(device, {
+      ctrlWords: CTRL_WORDS,
+      sWords: S_WORDS,
+      bubbleCap: BUBBLE_CAP,
+      sprayCap: SPRAY_CAP,
+      dropCap: DROP_CAP,
+      wetN: WET_N,
+      dropMapN: DROP_MAP_N,
+      mapK: MAP_K,
+      splashGrid: SPLASH_GRID,
+      splashK: SPLASH_K,
+      dropRow: DROP_ROW,
     });
-    const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const make = (label: string, size: number) => device.createBuffer({ label, size: Math.max(16, size), usage: STORAGE });
-    this.ctrl = make('splash counts', CTRL_WORDS * 4);
-    this.buffers = {
-      bubbles: make('bubbles', 2 * BUBBLE_CAP * 32),
-      spray: make('spray', 2 * SPRAY_CAP * 32),
-      drops: make('drops', 2 * DROP_CAP * 32),
-      gain: make('drops run together', DROP_CAP * 16),
-      wet: make('wet glass', WET_N * WET_N * 4),
-      dropMap: make('drop map', DROP_MAP_N * DROP_MAP_N * (1 + MAP_K) * 4),
-      bins: make('splash bins', (SPLASH_GRID ** 3 + 12) * 4),
-    };
-    this.uniform = device.createBuffer({ label: 'splash params', size: S_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const TEX = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
-    this.grid = device.createTexture({
-      label: 'splash grid',
-      dimension: '3d',
-      size: [SPLASH_GRID * (SPLASH_K + 1) + 4, SPLASH_GRID, SPLASH_GRID],
-      format: 'rgba32float',
-      usage: TEX,
-    });
-    this.drops = device.createTexture({
-      label: 'drops on the glass',
-      size: [DROP_MAP_N, DROP_MAP_N + (2 * DROP_CAP) / DROP_ROW],
-      format: 'rgba32float',
-      usage: TEX,
-    });
+    this.ctrl = res.ctrl;
+    this.buffers = res.buffers;
+    this.uniform = res.uniform;
+    this.grid = res.grid;
+    this.drops = res.drops;
   }
 
   /** The kernels, bound to the water's: its parameters, its grid's velocities (projected, and
    *  before the forces), its density field, the sand; and the queue g2p.wgsl fills, with its count
    *  (Foam.ts's). */
   async init(params: GPUBuffer, gridVel: GPUBuffer, gridVelOld: GPUBuffer, field: GPUBuffer, sand: GPUTextureView, sandSampler: GPUSampler, queue: GPUBuffer, queueCount: GPUBuffer): Promise<void> {
-    const d = this.device;
-    const b = this.buffers;
-    const module = d.createShaderModule({ label: 'splash', code: `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${splashWGSL}` });
-    const info = await module.getCompilationInfo();
-    const errors = info.messages.filter((m) => m.type === 'error');
-    if (errors.length) throw new Error(`WGSL error in the splash:\n${errors.map((m) => `  line ${m.lineNum}:${m.linePos} ${m.message}`).join('\n')}`);
-    const res: Record<number, Resource> = {
-      0: params,
-      1: queue,
-      2: gridVel,
-      3: gridVelOld,
-      4: field,
-      5: queueCount,
-      6: this.ctrl,
-      7: b.bubbles,
-      8: b.spray,
-      9: b.drops,
-      10: b.gain,
-      11: b.wet,
-      12: b.dropMap,
-      13: b.bins,
-      18: sand,
-      19: sandSampler,
-      20: this.uniform,
-      21: this.grid.createView(),
-      22: this.drops.createView(),
-    };
-    // (Each kernel's bindings, as it uses them.)
-    const entries: [string, number[]][] = [
-      ['spSpawn', [0, 1, 4, 5, 6, 7, 8, 18, 19, 20]],
-      ['spBubbles', [0, 2, 3, 4, 6, 7, 8, 18, 19, 20]],
-      ['spSpray', [0, 4, 6, 7, 8, 9, 18, 19, 20, 22]],
-      ['spWet', [0, 4, 6, 9, 11, 18, 19, 20, 22]],
-      ['spDrops', [0, 4, 6, 8, 9, 10, 20, 22]],
-      ['spDropMap', [0, 6, 9, 12, 20]],
-      ['spDropMerge', [0, 6, 9, 10, 12, 20, 22]],
-      ['spMapResolve', [12, 20, 22]],
-      ['spBin', [0, 6, 7, 8, 13, 20, 21]],
-      ['spBinCount', [13, 20, 21]],
-      ['spCommit', [6, 20]],
-    ];
-    const make = async (name: string, used: number[]): Promise<SplashKernel> => {
-      const pipeline = await d.createComputePipelineAsync({ label: name, layout: 'auto', compute: { module, entryPoint: name } });
-      const group = d.createBindGroup({
-        label: name,
-        layout: pipeline.getBindGroupLayout(0),
-        entries: used.map((n) => {
-          const r = res[n];
-          return { binding: n, resource: r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler) };
-        }),
-      });
-      return { pipeline, group };
-    };
-    const built = await Promise.all(entries.map(([name, used]) => make(name, used)));
-    this.kernels = Object.fromEntries(entries.map(([name], i) => [name, built[i]]));
+    const res = buildSplashResourceMap(
+      params, queue, gridVel, gridVelOld, field, queueCount,
+      this.ctrl, this.buffers, sand, sandSampler, this.uniform, this.grid, this.drops,
+    );
+    this.kernels = await buildSplashKernels(
+      this.device,
+      `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${splashWGSL}`,
+      SPLASH_KERNEL_ENTRIES,
+      res,
+    );
   }
 
   private writeUniform(dt: number, time: number): void {
-    const f = new Float32Array(this.u);
-    const u = new Uint32Array(this.u);
-    f[0] = dt;
-    f[1] = time % 4096;
-    u[2] = this.frame;
-    u[3] = this.cur;
-    u[4] = BUBBLE_CAP;
-    u[5] = SPRAY_CAP;
-    u[6] = DROP_CAP;
-    u[7] = FOAM_QUEUE;
-    u[8] = SPLASH_GRID;
-    f[9] = (2 * this.radius) / SPLASH_GRID;
-    u[10] = DROP_MAP_N;
-    u[11] = WET_N;
-    u[12] = DROP_ROW;
-    f[13] = this.gravity;
-    f[14] = this.capillaryLength;
-    f.set(BUBBLE_K, 16);
-    f.set(this.wetK, 20);
-    f.set(this.dropK, 24);
+    writeSplashUniform(this.u, {
+      dt,
+      time,
+      frame: this.frame,
+      cur: this.cur,
+      bubbleCap: BUBBLE_CAP,
+      sprayCap: SPRAY_CAP,
+      dropCap: DROP_CAP,
+      foamQueue: FOAM_QUEUE,
+      splashGrid: SPLASH_GRID,
+      radius: this.radius,
+      dropMapN: DROP_MAP_N,
+      wetN: WET_N,
+      dropRow: DROP_ROW,
+      gravity: this.gravity,
+      capillaryLength: this.capillaryLength,
+      bubbleK: BUBBLE_K,
+      wetK: this.wetK,
+      dropK: this.dropK,
+    });
     this.device.queue.writeBuffer(this.uniform, 0, this.u);
   }
 
@@ -232,24 +183,22 @@ export class Splash {
     this.cur = this.frame & 1;
     this.writeUniform(dt, time);
     const b = this.buffers;
-    const g = (n: number, w = 256): [number, number, number] => [Math.ceil(n / w), 1, 1];
     enc.clearBuffer(b.dropMap, 0, DROP_MAP_N * DROP_MAP_N * 4);
     enc.clearBuffer(b.bins);
     const pass = beginPass(enc, 'splash');
-    this.run(pass, 'spSpawn', g(FOAM_QUEUE, 64));
-    this.run(pass, 'spBubbles', g(BUBBLE_CAP));
-    this.run(pass, 'spSpray', g(SPRAY_CAP));
-    const wg = Math.ceil(WET_N / 8);
-    this.run(pass, 'spWet', [wg, wg, 1]);
-    this.run(pass, 'spDrops', g(DROP_CAP));
-    this.run(pass, 'spDropMap', g(DROP_CAP, 64));
-    this.run(pass, 'spDropMerge', g(DROP_CAP, 64));
-    const mg = Math.ceil(DROP_MAP_N / 8);
-    this.run(pass, 'spMapResolve', [mg, mg, 1]);
-    this.run(pass, 'spBin', g(BUBBLE_CAP + SPRAY_CAP));
-    const cg = Math.ceil(SPLASH_GRID / 4);
-    this.run(pass, 'spBinCount', [cg, cg, cg]);
-    this.run(pass, 'spCommit', [1, 1, 1]);
+    encodeSplashPasses(
+      pass,
+      {
+        foamQueue: FOAM_QUEUE,
+        bubbleCap: BUBBLE_CAP,
+        sprayCap: SPRAY_CAP,
+        dropCap: DROP_CAP,
+        wetN: WET_N,
+        dropMapN: DROP_MAP_N,
+        splashGrid: SPLASH_GRID,
+      },
+      (p, name, groups) => this.run(p, name, groups),
+    );
     pass.end();
   }
 
@@ -265,46 +214,16 @@ export class Splash {
     if (!this.kernels) return;
     this.writeUniform(0, 0);
     const pass = enc.beginComputePass({ label: 'splash clear' });
-    const mg = Math.ceil(DROP_MAP_N / 8);
-    this.run(pass, 'spMapResolve', [mg, mg, 1]);
-    const cg = Math.ceil(SPLASH_GRID / 4);
-    this.run(pass, 'spBinCount', [cg, cg, cg]);
+    encodeSplashClear(pass, DROP_MAP_N, SPLASH_GRID, (p, name, groups) => this.run(p, name, groups));
     pass.end();
   }
 
   /** Dev: how many of each there are now, and what became of them (counted since the pools were
    *  last emptied). */
   async stats(): Promise<Record<string, number>> {
-    const d = this.device;
-    const rd = d.createBuffer({ size: CTRL_WORDS * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const enc = d.createCommandEncoder();
-    enc.copyBufferToBuffer(this.ctrl, 0, rd, 0, CTRL_WORDS * 4);
-    d.queue.submit([enc.finish()]);
     // (Between frames the next frame's pools are the halves not this frame's: 1 - cur. Taken now,
     // as the copy is: more frames go by before it is read.)
     const next = 1 - this.cur;
-    await rd.mapAsync(GPUMapMode.READ);
-    const c = new Uint32Array(rd.getMappedRange().slice(0));
-    rd.unmap();
-    rd.destroy();
-    return {
-      bubbles: c[0 + next],
-      spray: c[2 + next],
-      drops: c[4 + next],
-      droppedBubbles: c[8],
-      droppedSpray: c[9],
-      droppedDrops: c[10],
-      bubblesBurst: c[11],
-      bubblesInAir: c[12],
-      sprayIntoWater: c[13],
-      sprayOntoGlass: c[14],
-      dropsLeftByWater: c[15],
-      dropsIntoWater: c[16],
-      dropsRunTogether: c[17],
-      trailLines: c[18],
-      dropsFallen: c[19],
-      dropsDried: c[20],
-      linesBeaded: c[21],
-    };
+    return parseSplashStats(await readCtrlWords(this.device, this.ctrl, CTRL_WORDS), next);
   }
 }

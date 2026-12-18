@@ -3,7 +3,7 @@
 import { RT_FEATURE } from '../rt/rt';
 
 export async function createDevice(): Promise<GPUDevice> {
-  if (!('gpu' in navigator)) {
+  if (!navigator.gpu) {
     throw new Error('WebGPU is not available in this browser.');
   }
 
@@ -63,7 +63,8 @@ const RECOVERIES_KEY = 'globes-recoveries';
 function recover(): void {
   let times: number[] = [];
   try {
-    times = JSON.parse(sessionStorage.getItem(RECOVERIES_KEY) ?? '[]') as number[];
+    const parsed: unknown = JSON.parse(sessionStorage.getItem(RECOVERIES_KEY) ?? '[]');
+    times = Array.isArray(parsed) ? parsed.filter((t): t is number => typeof t === 'number' && Number.isFinite(t)) : [];
   } catch {
     times = [];
   }
@@ -71,6 +72,7 @@ function recover(): void {
   times = times.filter((t) => now - t < 60_000);
   if (times.length >= 3) {
     console.error('[globes] the GPU keeps failing; not starting again');
+    window.dispatchEvent(new CustomEvent('globes-device-lost', { detail: { retrying: false } }));
     return;
   }
   try {
@@ -78,6 +80,6 @@ function recover(): void {
   } catch {
     // (Without storage it still comes back, only without the limit.)
   }
-  window.dispatchEvent(new Event('globes-device-lost'));
+  window.dispatchEvent(new CustomEvent('globes-device-lost', { detail: { retrying: true } }));
   setTimeout(() => location.reload(), 500);
 }

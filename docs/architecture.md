@@ -29,6 +29,55 @@ unsupported on Wayland and the window stays black (XWayland fails to create the 
 instance. In dev, `window.__globes` exposes sim/controller/renderer and `tick(dt)`; `?manual`
 stops the animation loop from stepping the sim so tests can step it deterministically.
 
+## Module layout & build
+
+The TypeScript codebase is organized into `123` runtime modules (`125` including
+`src/globals.d.ts` and `src/rt/webgpu-rt.d.ts`) under `src/` (every file `< 250` lines,
+cycle-free, no `any`/`@ts-ignore`):
+
+- **App & bootstrap (`src/app`, `src/main.ts`, `src/gpu`, `src/desktop`)**: `main.ts` wires
+  startup; `world.ts` and `worldLoop.ts` assemble the WebGPU scene and drive the animation loop;
+  `AppShell.ts` manages the globe switcher and UI; `bootstrap.ts` holds pure URL/fill/flow
+  helpers; `catalog.ts` lists the five globes; `styles.css` imports
+  `styles/{base,ui,overlays,cursor,desktop}.css`; `gpu/device.ts` and `gpu/externalTexture.ts`
+  handle WebGPU device setup and shared `ExternalTexture` metadata; `globals.d.ts` types
+  `window.globesHost` and `window.__globes`.
+- **Electron (`electron/`)**: `main.mjs` (window lifecycle, IPC, `DESKTOP_GLOBES`),
+  `desktop.mjs` (wallpaper and window placement), `preload.cjs` (`globesHost` bridge), and pure
+  testable helpers in `desktopHelpers.mjs` and `mainHelpers.mjs`.
+- **Fluid simulation (`src/sim/FluidSim.ts`, `src/sim/fluid/*`)**: `FluidSim.ts` is the facade
+  over `simState.ts` / `simRuntime.ts` (lifecycle), `frame.ts` / `substep.ts` / `passes.ts`
+  (encode orchestration), `buffers.ts` / `textures.ts` / `readback.ts` / `debug.ts` /
+  `profiler.ts`, `kernels.ts` / `creatureKernels.ts` / `blur.ts`, and `params.ts` / `seed.ts` /
+  `dispatch.ts` / `container.ts`. Whitewater and splash live in `Foam.ts` (`foamConstants.ts`,
+  `foamBuffers.ts`, `foamParams.ts`) and `Splash.ts` (`splashBuffers.ts`, `splashParams.ts`).
+- **Rendering & shaders (`src/render/GlobeView.ts`, `src/render/shaders.ts`, `src/render/wgsl/*`)**:
+  `shaders.ts` composes `env`, `ocean`, `optics`, `sand`, `water`, `fish`, `fishLook`, `splash`,
+  `splashDrops`, `foam`, `foamField`, `foamMicro`, `trace`, `traceEntry`, `traceMarch`, and
+  `shade`; `globeMaterials.ts` and `globeTextures.ts` bind TSL materials and GPU textures.
+- **Creatures & flora (`src/fish`, `src/kelp`, `src/reef`, `src/rt`)**: `Koi.ts` (`koiTick.ts`,
+  `koiTypes.ts`, `koiMotion.ts`, `koiSense.ts`, `koiSteer.ts`, `koiPack.ts`, `koiWGSL.ts`,
+  `koiPoseWGSL.ts`, `koiFinsWGSL.ts`), `Clownfish.ts` (`clownTick.ts`, `clownTypes.ts`,
+  `clownShape.ts`, `clownSpots.ts`, `clownMotion.ts`, `clownSteer.ts`, `clownPack.ts`,
+  `clownWGSL.ts`, `clownBodyWGSL.ts`, `clownFinsWGSL.ts`, `clownShadeWGSL.ts`), `FishFood.ts`
+  (`foodPhysics.ts`, `foodGround.ts`, `foodWGSL.ts`), `kelp/{forest,kelpGeometry,kelpLayout,kelpWGSL,kelpShadeWGSL}.ts`
+  (one-way `kelpLayout -> kelpGeometry`), and `reef/{anemone,corals,reefWGSL,reefShadeWGSL}.ts`.
+- **Ocean & interaction (`src/ocean`, `src/interaction`)**: `Specks.ts` (`speckPhysics.ts`,
+  `speckSplat.ts`, `speckMaterial.ts`, `specksMath.ts`, `specksWGSL.ts`, `Currents.ts`) and
+  `GlobeController.ts` (`globeStage.ts`, `globeInput.ts`, `globeGlide.ts`, `globeRig.ts`,
+  `globeScreen.ts`).
+
+**Tests & verification.** `npm run check` runs `npm run build && npm test`: `tsc --noEmit`
+(`strict`, `exactOptionalPropertyTypes`, `noFallthroughCasesInSwitch`, `noImplicitOverride`,
+`noImplicitReturns`, `verbatimModuleSyntax`, unused checks), `vite build`, and
+`node --test tests/*.test.mjs` (`25` suites, `70` tests covering pure helpers,
+Electron/preload IPC contract, config/catalog invariants, zero circular runtime imports,
+`< 250`-line module cap, no `any`/`@ts-ignore`, balanced/referenced `src/sim/shaders/*.wgsl`,
+and SHA-256 snapshot parity for `41` assembled WGSL variants). `vite.config.ts` splits
+`dist/assets/` into `three` (vendor), `shaders-sim` (`src/sim/shaders/`), `shaders-render`
+(`src/render/wgsl/`), `creatures` (`src/{fish,kelp,reef,rt}/`), and `index` (`~103 kB` app core,
+relative `./assets/` paths for Electron `file://`).
+
 ## three.js integration (r186)
 
 - Our own `GPUDevice` → `new WebGPURenderer({ device })`; the solver's raw WGSL compute is
@@ -109,7 +158,7 @@ that into the grid once (the same fixed-point sums), and **splatBlock** does the
 density voxels (renderScale 2 only); particles strayed from their block's region, and the
 mirror images, add into the grid themselves.
 
-**Real time.** Each frame's whole time is simulated (main.ts: only a frame over `STALL`, 0.1 s,
+**Real time.** Each frame's whole time is simulated (`src/app/worldLoop.ts`: only a frame over `STALL`, 0.1 s,
 counts as a stall and loses the rest). The substeps are as many as a CFL estimate asks, but no
 shorter than `minSubstepDt` (1/240 s: the frame's time over it, rounded down), no longer than
 `maxSubstepDt` (1/150 s) and never more than `maxSubsteps` (8): a slow frame takes longer
@@ -131,7 +180,10 @@ Resting roughness after a hard shake: 0.002-0.004 voxel (0.010-0.013 without); s
 unchanged.
 
 Start-up: 2.5 s of heavily damped settling before the first frame, so the surface starts
-mirror-still (meanwhile, behind the splash, every globe's pipelines are built: main.ts).
+mirror-still. Settling drains the GPU queue once per three readback slots, then waits for the
+latest sensor readback (`FluidSim.settle`), rather than draining after every simulated frame.
+The opening globe's pipelines are compiled before the first frame; the remaining gallery is
+warmed in idle time after it appears (`src/app/world.ts`, `GlobeView.precompile`).
 
 **Seeding** (seed.wgsl). Each globe's water is worked out once at start-up
 (`FluidSim.seedPlan`, by its fill and whether the reef's rock is in it): per column of the
@@ -309,7 +361,7 @@ the light volume.
 
 ## Koi (src/fish, koi_bake.wgsl)
 
-- Behaviour (Koi.ts): a 16-point follow-the-leader spine carrying a carangiform wave
+- Behaviour (`Koi.ts`, `koiTick.ts`, `koiMotion.ts`, `koiSteer.ts`, `koiSense.ts`): a 16-point follow-the-leader spine carrying a carangiform wave
   (wavelength 0.95 TL), rigid head, banking roll; cruise / glide / hover / burst / escape with
   turns limited in angular acceleration. Neutrally buoyant: it drifts with the water sampled at
   probe points along it (read back a frame or two late) and swims away from the air.
@@ -336,7 +388,7 @@ the light volume.
 ## Kelp forest (src/kelp, kelp_sim.wgsl, kelp_build.wgsl)
 
 The Kelp Forest globe holds 15% more water than the others (`catalog.ts` `water`, turned into a
-fill fraction in `main.ts`). Every globe comes in with its own water (`FluidSim.startOver`
+fill fraction in `src/app/bootstrap.ts`). Every globe comes in with its own water (`FluidSim.startOver`
 reseeds it level and still over a level bed, out of sight, mid-switch), so none of the last
 one's swirl or slosh carries over; the particle buffers are sized for the most water any globe
 holds.
@@ -479,7 +531,7 @@ its way down, `P.bed.y`): through the usual turquoise the purple read blue and t
   near-the-bed mark now only counts for rays that pass the bed by (before, every ray that landed
   on it marked its pixel). Viewer: 120 fps (render ~2.8 ms at distance 6.6, ~3.9 at 4.9; sim
   ~3.9 ms); zoomed right in (3.0) ~91 fps (render ~6.8 ms, of which the clownfish ~0.2).
-- The clownfish (`Clownfish.ts`, `clownWGSL.ts`): a larger female and a smaller male, the koi's
+- The clownfish (`Clownfish.ts`, `clownTick.ts`, `clownWGSL.ts` + `clown{Body,Fins,Shade}WGSL.ts`): a larger female and a smaller male, the koi's
   machinery (16-point spine, pose texture rows, a baked field each, stacked in one texture,
   `clown_bake.wgsl`) with their own shape (short and deep, blunt head, big eye; smooth rounded
   fins: a low spiny dorsal, a taller soft one, round anal and tail fins, rowing pectorals) and
@@ -616,7 +668,7 @@ are unchanged).
 - **Grain**: the particles (8 mm), bins (1 cm) and merge (1.5 cm) are half the surf's against the
   water's motion. At the surf's, the holes in a globe's foam (a few cm) were filled by its
   particles' own discs and the map's merge, and the foam showed as solid blobs.
-- **Rendering** (shaders.ts `foamWGSL`, the globe's `'foam'` pass): on the water's top only
+- **Rendering** (`src/render/wgsl/foam*.ts` via `shaders.ts`, the globe's `'foam'` pass): on the water's top only
   (not under a lip or a splash, nor down a wave's steep face: the map, over x and z, would smear
   it down the face), the foam map filtered over the pixel's footprint (stretched along the ray
   where it meets the water aslant; up close the field rebuilt between texels, Catmull-Rom, and
@@ -692,7 +744,7 @@ globe's own frame (they turn with the glass), the rest in the water's.
   ahead of: not the drop that laid it, nor one come to rest on it), no drop goes into it, and
   after ~15 s it beads up into a few droplets. Half the drops leave no trail, a quarter a broken
   one (wet where the glass takes their water: noise along it), a quarter a whole one.
-- **Rendering** (shaders.ts): the bubbles and the spray are binned each frame into a 32³ grid
+- **Rendering** (`src/render/wgsl/splash*.ts` via `shaders.ts`): the bubbles and the spray are binned each frame into a 32³ grid
   over the glass's cube (8 spheres a cell), and `globes_splashAlong` walks a ray's cells within
   the boxes round them. A bubble mirrors the water round it, wholly towards its rim (the bright
   ring past the critical angle), and lets the rest through; a drop of spray mirrors the air
@@ -801,20 +853,16 @@ current.
 - Indirect dispatch (`dispatchWorkgroupsIndirect`) proved slow in Dawn here: dispatch for the
   capacity and let the threads past the live count return at once.
 - Never answer a slow frame with more substeps (see Real time above).
-- Nothing heavy on the main thread once frames are running: what can be planned is done
-  behind the splash. Each globe's seed (above); every globe's pipelines (each `compileAsync`'s
-  synchronous part is ~30-40 ms; run after the first frame, they stuttered the entrance, and a
-  switch to a globe not yet built stalled until it was); and the first frame itself (the splash
-  lifts once the GPU has finished it: the pipelines first used there, the backdrop's and the
-  specks', are built as it runs, which held up the next frames by 33-50 ms with no JavaScript
-  running). Measured 2026-10-20 (1712x963): every frame of a switch's swap on time; start-up
-  ~0.9 s longer.
+- The opening scene's pipelines are built before the first frame; the remaining gallery pipelines
+  are warmed sequentially during idle time after the splash lifts. This keeps the opening path
+  short without dropping gallery coverage. A switch can still compile a not-yet-warmed variant
+  on demand; warm-up is scheduled with an idle callback (or a short timer fallback).
 
 ## The app (src/app)
 
 - The stage (`#stage`) fills the window, whatever its shape (the Electron window opens at
   16:9 and takes any shape after); the globe stands in its middle.
-- Backdrop: the deep ocean (`globes_ocean` in shaders.ts, `OceanBackdrop.ts`), animated: a
+- Backdrop: the deep ocean (`globes_ocean` in `src/render/wgsl/ocean.ts`, `OceanBackdrop.ts`), animated: a
   depth gradient, drifting haze, sun shafts fanning down and swaying, a shimmer overhead, a
   glow behind the globe. The background evaluates it per pixel; the globe sees it through a
   1024x512 equirectangular map rendered from the same function every frame (one texture read

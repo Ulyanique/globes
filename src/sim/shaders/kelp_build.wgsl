@@ -40,28 +40,6 @@ const SHADE_FP: f32 = 16777216.0; // 2^24 (areas)
 // little thicker, so the canopy shades the water under it as densely as it looks.
 const KELP_SHADOW_BOOST: f32 = 2.2;
 
-fn kelpTouch() {
-  _ = P.n;
-  _ = arrayLength(&kPos);
-  _ = arrayLength(&kSide);
-  _ = arrayLength(&kInfo);
-  _ = arrayLength(&kLink);
-  _ = arrayLength(&kAux);
-  _ = arrayLength(&kAux2);
-  _ = arrayLength(&kPrim);
-  _ = arrayLength(&kBox);
-  _ = arrayLength(&cellCount);
-  _ = arrayLength(&cellFill);
-  _ = arrayLength(&cellRange);
-  _ = arrayLength(&refTotal);
-  _ = arrayLength(&shadeAcc);
-  _ = K.counts;
-  _ = textureDimensions(primTex);
-  _ = textureDimensions(cellTex);
-  _ = textureDimensions(refTex);
-  _ = textureDimensions(shadeTex);
-}
-
 // The grid cell holding x (clamped into the grid).
 fn kelpCellOf(x: vec3f) -> vec3i {
   let g = (x + vec3f(P.radius)) / (2.0 * P.radius) * f32(KELP_GRID);
@@ -122,7 +100,6 @@ fn kelpClothNormal(first: u32, r: u32, c: u32) -> vec3f {
 
 @compute @workgroup_size(64)
 fn kelpPrims(@builtin(global_invocation_id) gid: vec3u) {
-  kelpTouch();
   let i = gid.x;
   if (i >= u32(K.counts.w)) { return; }
   let pr = kPrim[i];
@@ -254,7 +231,6 @@ fn kelpPrims(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(4, 4, 4)
 fn kelpAlloc(@builtin(global_invocation_id) gid: vec3u) {
-  kelpTouch();
   if (any(gid >= vec3u(u32(KELP_GRID)))) { return; }
   let c = kelpCellIndex(vec3i(gid));
   var n = atomicLoad(&cellCount[c]);
@@ -270,7 +246,6 @@ fn kelpAlloc(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(64)
 fn kelpFill(@builtin(global_invocation_id) gid: vec3u) {
-  kelpTouch();
   let i = gid.x;
   if (i >= u32(K.counts.w)) { return; }
   let lo = kBox[2u * i].xyz;
@@ -298,7 +273,6 @@ fn kelpFill(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(4, 4, 4)
 fn kelpShade(@builtin(global_invocation_id) gid: vec3u) {
-  kelpTouch();
   let n = u32(KELP_SHADE_GRID);
   if (any(gid >= vec3u(n))) { return; }
   let i = gid.x + n * (gid.y + n * gid.z);

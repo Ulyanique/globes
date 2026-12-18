@@ -23,57 +23,51 @@
 
 import commonWGSL from './shaders/common.wgsl?raw';
 import sandSampleWGSL from './shaders/sand_sample.wgsl?raw';
+import { applyCsvParams, parseNonNegParam } from './query';
+import {
+  buildFoamKernels,
+  buildFoamResourceSets,
+  createFoamResources,
+  type FoamKernel,
+  type FoamResource,
+} from './foamBuffers';
+import {
+  FOAM_KERNEL_ENTRIES,
+  encodeFoamMap,
+  encodeFoamPasses,
+  parseFoamStats,
+  writeFoamUniform,
+} from './foamParams';
 import wwCommonWGSL from './shaders/ww_common.wgsl?raw';
 import foamWGSL from './shaders/foam.wgsl?raw';
 
-/** The pools' room (particles), and the queue's (g2p.wgsl FOAM_QUEUE: entries a frame). */
-const FOAM_CAP = 1 << 16;
-const BUBBLE_CAP = 1 << 17;
-const BOIL_CAP = 1 << 12;
-export const FOAM_QUEUE = 1 << 14;
-/** Where in the counts (ctrl) the queue's count is (foam.wgsl CTRL_QUEUE, g2p.wgsl
- *  FOAM_CTRL_QUEUE). */
-export const FOAM_CTRL_QUEUE = 20;
-/** The foam's bins and the boils' grid's cell (m of the surf's: times Foam.m). (The foam's
- *  grain - its particles, bins and the map's merge - is half the surf's, against the water's motion:
- *  in a globe the lace's holes are only a few centimetres of the surf's across, and must stay several
- *  particles wide to show.) */
-const BIN = 0.01;
-const BOIL_CELL = 0.16;
-/** The foam map's texels a side and its levels; the surface map's columns a side; the aeration
- *  grid's voxels a side (all over the glass's square, or cube). */
-export const FOAM_MAP_N = 512;
-/** The renderer's copy of the sorted foam (foam.wgsl wwFoamExport): particles a row, and bins' starts
- *  a row. */
-export const FOAM_PART_W = 256;
-export const FOAM_BIN_W = 128;
-const MIPS = 7;
-const SURF_N = 128;
-export const AERATION_N = 64;
-const W_WORDS = 40;
-const CTRL_WORDS = 32;
-/** The tuning (foam.wgsl FoamParams foamK, bubK): the surf's, but a particle's radius (half: see
- *  BIN), a bubble parcel's aeration (here its share of the water's scattering, per world unit,
- *  filling an aeration voxel) and the chance a bubble come up leaves a fleck of foam (the surf's
- *  0.6). */
-const KNOBS = [0.008, 1 / 20, 0, 1.0, 4, 0.5, 0.15, 0.002];
-/** How much foam, and how many bubbles, the churned water sheds against the surf's. (Its
- *  foam mostly comes up with its bubbles, after: the shaken water clouds, then froths over.) */
-const FOAM_RATE = 0.04;
-const BUBBLE_RATE = 2.0;
-/** The chance a bubble come up wells up in a boil (the surf's 0.05, for its fewer bubbles). The
- *  boils, spreading out, push the foam into the rings and threads of its lace. */
-const BOIL_CHANCE = 0.03;
-/** The water a particle stood for when the surf's rates were set (8 cm cells of 8), m^3. */
-const DESIGN_VOLUME = (0.08 * 0.08 * 0.08) / 8;
+import {
+  AERATION_N,
+  BIN,
+  BOIL_CAP,
+  BOIL_CELL,
+  BOIL_CHANCE,
+  BUBBLE_CAP,
+  BUBBLE_RATE,
+  CTRL_WORDS,
+  FOAM_BIN_W,
+  FOAM_CAP,
+  FOAM_CTRL_QUEUE,
+  FOAM_KNOBS,
+  FOAM_MAP_N,
+  FOAM_PART_W,
+  FOAM_PASS_DIMS,
+  FOAM_QUEUE,
+  FOAM_RATE,
+  MIPS,
+  SURF_N,
+  W_WORDS,
+  computeFoamDimensions,
+  foamResourceSizes,
+  readCtrlWords,
+} from './foamConstants';
 
-interface FoamKernel {
-  pipeline: GPUComputePipeline;
-  /** By the frame's parity (Foam.cur): its pools in and out (or, for the map's levels, by level). */
-  groups: GPUBindGroup[];
-}
-
-type Resource = GPUBuffer | GPUTextureView | GPUSampler;
+export { AERATION_N, FOAM_BIN_W, FOAM_CTRL_QUEUE, FOAM_MAP_N, FOAM_PART_W, FOAM_QUEUE };
 
 export class Foam {
   /** The foam map (rgba8unorm, MIPS levels, FOAM_MAP_N a side, over the glass's square in x and
@@ -98,7 +92,7 @@ export class Foam {
   /** The water a particle stands for, against the surf's (whose rates these are). */
   readonly share: number;
   private readonly boilChance: number;
-  private readonly knobs = KNOBS.slice();
+  private readonly knobs = FOAM_KNOBS.slice();
   private readonly buffers: Record<string, GPUBuffer>;
   private readonly bubbles: GPUBuffer[];
   private readonly boils: GPUBuffer[];
@@ -119,67 +113,27 @@ export class Foam {
     h: number,
     particlesPerCell: number,
   ) {
-    this.m = gravity / 9.81;
+    const dims = computeFoamDimensions(radius, gravity, h, particlesPerCell);
+    this.m = dims.m;
     const q = new URLSearchParams(location.search);
-    const tune = q.get('foamk')?.split(',') ?? [];
-    tune.forEach((v, i) => {
-      if (v !== '' && Number.isFinite(Number(v)) && i < this.knobs.length) this.knobs[i] = Number(v);
-    });
-    const share = (h / this.m) ** 3 / particlesPerCell / DESIGN_VOLUME;
-    this.share = share;
-    const num = (key: string, fallback: number) => {
-      const v = Number(q.get(key) ?? fallback);
-      return Number.isFinite(v) ? v : fallback;
-    };
-    this.foamRate = num('foamrate', FOAM_RATE) * share;
-    this.bubbleRate = num('bubblerate', BUBBLE_RATE) * share;
-    this.boilChance = num('boilrate', BOIL_CHANCE);
-    this.binN = Math.ceil((2 * radius) / (BIN * this.m));
-    this.boilN = Math.ceil((2 * radius) / (BOIL_CELL * this.m));
-    const STORAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const make = (label: string, size: number) => device.createBuffer({ label, size: Math.max(16, size), usage: STORAGE });
-    const nBins = this.binN * this.binN + 1;
-    this.queue = make('foam queue', FOAM_QUEUE * 32);
-    this.ctrl = make('foam counts', CTRL_WORDS * 4);
-    this.buffers = {
-      foamS: make('foam (sorted)', FOAM_CAP * 16),
-      foamA: make('foam (moved)', FOAM_CAP * 16),
-      binCount: make('foam bin counts', nBins * 4),
-      binStart: make('foam bin starts', nBins * 4),
-      binFill: make('foam bin fill', nBins * 4),
-      boilGrid: make('boil grid', this.boilN * this.boilN * 16 * 4),
-      surf: make('water top', SURF_N * SURF_N * 4),
-      aerAcc: make('aeration', AERATION_N ** 3 * 4),
-    };
-    this.bubbles = [0, 1].map((i) => make(`bubbles ${i}`, BUBBLE_CAP * 32));
-    this.boils = [0, 1].map((i) => make(`boils ${i}`, BOIL_CAP * 32));
-    this.uniform = device.createBuffer({ label: 'foam params', size: W_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.map = device.createTexture({
-      label: 'foam map',
-      size: [FOAM_MAP_N, FOAM_MAP_N],
-      mipLevelCount: MIPS,
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.aeration = device.createTexture({
-      label: 'aeration',
-      dimension: '3d',
-      size: [AERATION_N, AERATION_N, AERATION_N],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.particles = device.createTexture({
-      label: 'foam particles (render)',
-      size: [FOAM_PART_W, FOAM_CAP / FOAM_PART_W],
-      format: 'rgba32float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-    });
-    this.binTex = device.createTexture({
-      label: 'foam bins (render)',
-      size: [FOAM_BIN_W, Math.ceil(nBins / FOAM_BIN_W)],
-      format: 'r32float',
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-    });
+    applyCsvParams(this.knobs, q.get('foamk'));
+    this.share = dims.share;
+    this.foamRate = parseNonNegParam(q, 'foamrate', FOAM_RATE) * dims.share;
+    this.bubbleRate = parseNonNegParam(q, 'bubblerate', BUBBLE_RATE) * dims.share;
+    this.boilChance = parseNonNegParam(q, 'boilrate', BOIL_CHANCE, 1);
+    this.binN = dims.binN;
+    this.boilN = dims.boilN;
+    const res = createFoamResources(device, foamResourceSizes(dims.nBins, this.boilN));
+    this.queue = res.queue;
+    this.ctrl = res.ctrl;
+    this.buffers = res.buffers;
+    this.bubbles = res.bubbles;
+    this.boils = res.boils;
+    this.uniform = res.uniform;
+    this.map = res.map;
+    this.aeration = res.aeration;
+    this.particles = res.particles;
+    this.binTex = res.binTex;
   }
 
   /** What the renderer needs to find the foam's particles and draw their bubbles (shaders.ts
@@ -192,119 +146,48 @@ export class Foam {
   /** The kernels, bound to the water's: its parameters, its grid's velocities (projected, and
    *  before the forces), its density field and the sand. */
   async init(params: GPUBuffer, gridVel: GPUBuffer, gridVelOld: GPUBuffer, field: GPUBuffer, sand: GPUTextureView, sandSampler: GPUSampler): Promise<void> {
-    const d = this.device;
-    const b = this.buffers;
-    const module = d.createShaderModule({ label: 'foam', code: `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${foamWGSL}` });
-    const info = await module.getCompilationInfo();
-    const errors = info.messages.filter((m) => m.type === 'error');
-    if (errors.length) throw new Error(`WGSL error in the foam:\n${errors.map((m) => `  line ${m.lineNum}:${m.linePos} ${m.message}`).join('\n')}`);
     const mip = (l: number) => this.map.createView({ baseMipLevel: l, mipLevelCount: 1 });
-    // Every kernel's bindings, by the frame's parity (its bubbles' and boils' buffers in and out).
-    const res = (p: number): Record<number, Resource> => ({
-      0: params,
-      1: this.queue,
-      2: gridVel,
-      3: gridVelOld,
-      4: field,
-      5: b.aerAcc,
-      6: this.ctrl,
-      7: b.foamS,
-      8: b.foamA,
-      9: this.bubbles[p],
-      10: this.bubbles[1 - p],
-      11: this.boils[p],
-      12: this.boils[1 - p],
-      13: b.boilGrid,
-      14: b.binStart,
-      15: b.binCount,
-      16: b.binFill,
-      17: b.surf,
-      18: sand,
-      19: sandSampler,
-      20: this.uniform,
-      21: mip(0),
-      22: this.aeration.createView(),
-      24: this.particles.createView(),
-      25: this.binTex.createView(),
-    });
-    const sets = [res(0), res(1)];
-    const make = async (name: string, used: number[], groupSets: Record<number, Resource>[] = sets): Promise<FoamKernel> => {
-      const pipeline = await d.createComputePipelineAsync({ label: name, layout: 'auto', compute: { module, entryPoint: name } });
-      const layout = pipeline.getBindGroupLayout(0);
-      const groups = groupSets.map((set, i) =>
-        d.createBindGroup({
-          label: `${name} #${i}`,
-          layout,
-          entries: used.map((n) => {
-            const r = set[n];
-            return { binding: n, resource: r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler) };
-          }),
-        }),
-      );
-      return { pipeline, groups };
-    };
-    // (Each kernel's bindings, as it uses them.)
+    const sets = buildFoamResourceSets(
+      params, this.queue, gridVel, gridVelOld, field, this.ctrl, this.buffers,
+      this.bubbles, this.boils, sand, sandSampler, this.uniform, mip(0),
+      this.aeration, this.particles, this.binTex,
+    );
     const mipSets = Array.from({ length: MIPS - 1 }, (_, l) => ({ 21: mip(l + 1), 23: mip(l) }));
-    const entries: [string, number[], Record<number, Resource>[]?][] = [
-      ['foamSurface', [0, 4, 17, 18, 19, 20]],
-      ['wwSpawn', [0, 1, 4, 6, 7, 9, 11, 12, 18, 19, 20]],
-      ['wwBubbles', [0, 2, 3, 4, 6, 7, 9, 10, 11, 12, 17, 18, 19, 20]],
-      ['wwBubbleSplat', [0, 5, 6, 10, 20]],
-      ['wwAeration', [5, 20, 22]],
-      ['wwPoolCommit', [6, 20]],
-      ['wwBoils', [0, 2, 6, 11, 12, 17, 18, 19, 20]],
-      ['wwBoilGrid', [6, 12, 13, 20]],
-      ['wwFoamMove', [0, 2, 6, 7, 8, 10, 11, 12, 13, 14, 17, 18, 19, 20]],
-      ['wwFoamCount', [6, 8, 15, 20]],
-      ['wwFoamScan', [14, 15, 20]],
-      ['wwFoamScatter', [6, 7, 8, 14, 16, 20]],
-      ['wwFoamCommit', [6, 14, 20]],
-      ['wwFoamMap', [0, 7, 14, 20, 21]],
-      ['wwFoamExport', [7, 14, 20, 24, 25]],
+    const entries: [string, number[], Record<number, FoamResource>[]?][] = [
+      ...FOAM_KERNEL_ENTRIES,
       ['wwFoamMip', [21, 23], mipSets],
     ];
-    const built = await Promise.all(entries.map(([name, used, groupSets]) => make(name, used, groupSets)));
-    this.kernels = Object.fromEntries(entries.map(([name], i) => [name, built[i]]));
+    this.kernels = await buildFoamKernels(
+      this.device,
+      `${commonWGSL}\n${sandSampleWGSL}\n${wwCommonWGSL}\n${foamWGSL}`,
+      entries,
+      sets,
+    );
   }
 
   private writeUniform(dt: number, time: number): void {
-    const f = new Float32Array(this.u);
-    const u = new Uint32Array(this.u);
-    const r = this.radius;
-    const bin = BIN * this.m;
-    const boil = BOIL_CELL * this.m;
-    f[0] = dt;
-    f[1] = time % 4096;
-    u[2] = this.frame;
-    u[3] = this.cur;
-    f[4] = -r;
-    f[5] = -r;
-    f[6] = bin;
-    f[7] = 1 / bin;
-    u[8] = this.binN;
-    u[9] = this.binN;
-    u[10] = this.binN * this.binN + 1;
-    u[11] = this.binN * this.binN;
-    u[12] = FOAM_MAP_N;
-    f[13] = (2 * r) / FOAM_MAP_N;
-    f[14] = FOAM_MAP_N / (2 * r);
-    u[15] = SURF_N;
-    u[16] = FOAM_CAP;
-    u[17] = BUBBLE_CAP;
-    u[18] = BOIL_CAP;
-    f[19] = this.m;
-    u[20] = this.boilN;
-    u[21] = this.boilN;
-    f[22] = boil;
-    f[23] = 1 / boil;
-    f.set(this.knobs, 24);
-    u[32] = AERATION_N;
-    f[33] = (2 * r) / SURF_N;
-    f[34] = SURF_N / (2 * r);
-    f[35] = this.gravity;
-    f[36] = (2 * r) / AERATION_N;
-    u[37] = FOAM_QUEUE;
-    f[38] = this.boilChance;
+    writeFoamUniform(this.u, {
+      dt,
+      time,
+      frame: this.frame,
+      cur: this.cur,
+      radius: this.radius,
+      m: this.m,
+      binSize: BIN,
+      binN: this.binN,
+      boilCell: BOIL_CELL,
+      boilN: this.boilN,
+      mapN: FOAM_MAP_N,
+      surfN: SURF_N,
+      aerationN: AERATION_N,
+      foamCap: FOAM_CAP,
+      bubbleCap: BUBBLE_CAP,
+      boilCap: BOIL_CAP,
+      foamQueue: FOAM_QUEUE,
+      gravity: this.gravity,
+      boilChance: this.boilChance,
+      knobs: this.knobs,
+    });
     this.device.queue.writeBuffer(this.uniform, 0, this.u);
   }
 
@@ -322,40 +205,13 @@ export class Foam {
     this.frame = (this.frame + 1) >>> 0;
     this.cur = this.frame & 1;
     this.writeUniform(dt, time);
-    const b = this.buffers;
-    const g = (n: number, w = 256): [number, number, number] => [Math.ceil(n / w), 1, 1];
-    enc.clearBuffer(b.aerAcc);
-    enc.clearBuffer(b.boilGrid);
-    enc.clearBuffer(b.binCount);
-    enc.clearBuffer(b.binFill);
-    let pass = beginPass(enc, 'foam: bubbles');
-    const sg = Math.ceil(SURF_N / 8);
-    this.run(pass, 'foamSurface', [sg, sg, 1]);
-    this.run(pass, 'wwSpawn', g(FOAM_QUEUE, 64));
-    this.run(pass, 'wwBubbles', g(BUBBLE_CAP));
-    this.run(pass, 'wwBubbleSplat', g(BUBBLE_CAP));
-    const ag = Math.ceil(AERATION_N / 4);
-    this.run(pass, 'wwAeration', [ag, ag, ag]);
-    this.run(pass, 'wwPoolCommit', [1, 1, 1]);
-    pass.end();
-    pass = beginPass(enc, 'foam: foam');
-    this.run(pass, 'wwBoils', g(BOIL_CAP));
-    this.run(pass, 'wwBoilGrid', g(BOIL_CAP));
-    this.run(pass, 'wwFoamMove', g(FOAM_CAP));
-    this.run(pass, 'wwFoamCount', g(FOAM_CAP));
-    this.run(pass, 'wwFoamScan', [1, 1, 1]);
-    this.run(pass, 'wwFoamScatter', g(FOAM_CAP));
-    this.run(pass, 'wwFoamCommit', [1, 1, 1]);
-    this.run(pass, 'wwFoamExport', g(FOAM_CAP));
-    pass.end();
-    pass = beginPass(enc, 'foam: map');
-    const mg = Math.ceil(FOAM_MAP_N / 8);
-    this.run(pass, 'wwFoamMap', [mg, mg, 1], 0);
-    for (let l = 1; l < MIPS; l++) {
-      const w = Math.max(1, FOAM_MAP_N >> l);
-      this.run(pass, 'wwFoamMip', [Math.ceil(w / 8), Math.ceil(w / 8), 1], l - 1);
-    }
-    pass.end();
+    encodeFoamPasses(
+      enc,
+      this.buffers,
+      FOAM_PASS_DIMS,
+      beginPass,
+      (pass, name, groups, set) => this.run(pass, name, groups, set),
+    );
   }
 
   /** None of it: the pools emptied, the maps cleared (another globe, or the water started over). */
@@ -369,44 +225,15 @@ export class Foam {
     const pass = enc.beginComputePass({ label: 'foam clear' });
     const ag = Math.ceil(AERATION_N / 4);
     this.run(pass, 'wwAeration', [ag, ag, ag]);
-    const mg = Math.ceil(FOAM_MAP_N / 8);
-    this.run(pass, 'wwFoamMap', [mg, mg, 1], 0);
-    for (let l = 1; l < MIPS; l++) {
-      const w = Math.max(1, FOAM_MAP_N >> l);
-      this.run(pass, 'wwFoamMip', [Math.ceil(w / 8), Math.ceil(w / 8), 1], l - 1);
-    }
+    encodeFoamMap(pass, FOAM_MAP_N, MIPS, (p, name, groups, set) => this.run(p, name, groups, set));
     pass.end();
   }
 
   /** Dev: how many of each there are now, and what was dropped for want of room or made. */
   async stats(): Promise<Record<string, number>> {
-    const d = this.device;
-    const rd = d.createBuffer({ size: CTRL_WORDS * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const enc = d.createCommandEncoder();
-    enc.copyBufferToBuffer(this.ctrl, 0, rd, 0, CTRL_WORDS * 4);
-    d.queue.submit([enc.finish()]);
     // (Between frames the next frame's pools are the ones not this frame's: 1 - cur. Taken now,
     // as the copy is: more frames go by before it is read.)
     const next = 1 - this.cur;
-    await rd.mapAsync(GPUMapMode.READ);
-    const c = new Uint32Array(rd.getMappedRange().slice(0));
-    rd.unmap();
-    rd.destroy();
-    return {
-      foam: c[7],
-      bubbles: c[1 + next],
-      boils: c[5 + next],
-      queued: c[20],
-      droppedFoam: c[8],
-      droppedBubbles: c[9],
-      droppedBoils: c[11],
-      bubblesToFoam: c[12],
-      foamToBubbles: c[14],
-      boilsMade: c[15],
-      foamSpilled: c[16],
-      bubblesBurst: c[17],
-      foamFaded: c[18],
-      bubblesInAir: c[19],
-    };
+    return parseFoamStats(await readCtrlWords(this.device, this.ctrl, CTRL_WORDS), next);
   }
 }

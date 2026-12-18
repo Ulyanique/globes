@@ -12,12 +12,28 @@
 // (kelp_sim.wgsl) and draws (kelp_build.wgsl, kelpWGSL.ts). Everything is in the sim frame at
 // rest (globe upright), world units (the glass radius is ~1).
 
+import { mulberry32 } from '../math/random';
+import { unit as norm, type Vec3 } from '../math/vec3';
+import {
+  BLADE_ROWS,
+  bladeRowWidth,
+  bladeShape,
+  generateFrondBlades,
+  plantsOf,
+} from './kelpGeometry';
+import {
+  buildKelpPrimitives,
+  populateBladeNodes,
+  traceFrondStipe,
+} from './kelpLayout';
+
+export { BLADE_ROWS, bladeRowWidth, bladeShape };
+
 /** Nodes per stipe (the anchor below the sand is the first). */
 export const STIPE_NODES = 40;
 /** Capsules each stipe link is drawn with, along a smooth curve through the nodes. */
 export const STIPE_SUBDIV = 3;
 /** A blade: rows of cloth particles from its base to its tip, this many across. */
-export const BLADE_ROWS = 7;
 export const BLADE_COLS = 3;
 /** Particles per blade: the end of its stalk (its bladders hang on the stalk), then the cloth. */
 export const BLADE_NODES = 1 + BLADE_ROWS * BLADE_COLS;
@@ -39,47 +55,6 @@ export const PRIM_BLADE = 2;
 export const STALK_PIECE = 7;
 /** No node (a stipe's anchor has no parent; a tip no child). */
 export const NONE = 0xffffffff;
-
-/** Where the kelp grows: groves (a centre on the bed, globe frame; how far its plants spread;
- *  how many fronds each of its plants sends up). Kelp settles in clumps, not rows: a big grove
- *  off to one side, a smaller one across from it, a few plants at the back, and a couple of
- *  loners. The plants' exact places, and their fronds' lengths, are scattered from these. */
-const GROVES: { x: number; z: number; spread: number; plants: number[] }[] = [
-  { x: -0.36, z: -0.12, spread: 0.17, plants: [3, 2, 2, 1] },
-  { x: 0.3, z: 0.16, spread: 0.12, plants: [3, 1, 2] },
-  { x: 0.1, z: -0.5, spread: 0.1, plants: [2, 2] },
-  { x: 0.6, z: -0.22, spread: 0, plants: [1] },
-  { x: -0.16, z: 0.43, spread: 0, plants: [1] },
-];
-
-interface Plant {
-  x: number;
-  z: number;
-  fronds: number[];
-}
-
-/** The plants, scattered over their groves (never too close to each other or the glass), with
- *  their fronds' lengths: most long enough to reach the surface, a few younger and shorter. */
-function plantsOf(rand: () => number, bed: number): Plant[] {
-  const plants: Plant[] = [];
-  for (const g of GROVES) {
-    for (const count of g.plants) {
-      let x = g.x;
-      let z = g.z;
-      for (let attempt = 0; attempt < 24; attempt++) {
-        const a = rand() * Math.PI * 2;
-        const r = g.spread * Math.sqrt(rand());
-        x = g.x + Math.cos(a) * r;
-        z = g.z + Math.sin(a) * r;
-        const clear = plants.every((p) => Math.hypot(p.x - x, p.z - z) > 0.075) && Math.hypot(x, z) < bed - 0.14;
-        if (clear) break;
-      }
-      const fronds = Array.from({ length: count }, () => (rand() < 0.22 ? 0.58 + 0.3 * rand() : 0.98 + 0.36 * rand()));
-      plants.push({ x, z, fronds });
-    }
-  }
-  return plants;
-}
 
 export interface KelpForestData {
   nodeCount: number;
@@ -111,42 +86,7 @@ export interface KelpForestData {
   prims: Uint32Array;
 }
 
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-type V3 = [number, number, number];
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const len = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: V3): V3 => mul(a, 1 / Math.max(len(a), 1e-9));
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-
-/** A blade's half width at u (0 where it leaves the stalk .. 1 at its tip), as a fraction of its
- *  largest: from its stalk width it widens quickly to its broadest (at `widest`), then tapers to
- *  a point. (The same as kelp_bladeShape in kelpShared.ts.) */
-export function bladeShape(u: number, widest: number, stalk: number): number {
-  if (u < widest) return stalk + (1 - stalk) * Math.sin((Math.min(Math.max(u, 0), 1) / widest) * Math.PI * 0.5);
-  return Math.max(Math.cos((Math.min((u - widest) / (1 - widest), 1) * Math.PI) / 2), 0) ** 0.8;
-}
-
-/** The rest half width of a blade's cloth at row r, as a fraction of its largest: enough to hold
- *  the outline between this row and its neighbours (the renderer cuts the outline out). (The same
- *  as kelp_rowWidth in kelpShared.ts.) */
-export function bladeRowWidth(r: number, widest: number, stalk: number): number {
-  const u = r / (BLADE_ROWS - 1);
-  const h = 0.5 / (BLADE_ROWS - 1);
-  return 1.04 * Math.max(bladeShape(u, widest, stalk), bladeShape(Math.max(u - h, 0), widest, stalk), bladeShape(Math.min(u + h, 1), widest, stalk), 0.12);
-}
+type V3 = Vec3;
 
 interface Frond {
   nodes: V3[];
@@ -189,138 +129,22 @@ export function buildForest(radius: number, sandLevel: number, waterLevel: numbe
       const off = 0.012 + 0.018 * rand();
       const anchor: V3 = [plant.x + Math.cos(a) * off, sandLevel - BURIAL, plant.z + Math.sin(a) * off];
       const lean = 0.08 + 0.18 * rand();
-      let dir = norm([Math.cos(a) * lean, 1, Math.sin(a) * lean]);
-      // Where it trails once it reaches the surface.
-      let heading = a + (rand() - 0.5) * 1.2;
-      const first = BURIAL + 0.006;
-      const rest = (length - first) / (STIPE_NODES - 2);
-      const nodes: V3[] = [anchor];
-      const links = [0];
-      let p = anchor;
-      const top = waterLevel - 0.018;
-      const rMax = radius - 0.04;
-      for (let i = 1; i < STIPE_NODES; i++) {
-        const l = i === 1 ? first : rest;
-        // Nearing the surface it arches over gently into the direction it will trail (no link
-        // turning more than the stipe can: see kelp_sim.wgsl).
-        if (i > 1 && p[1] > top - 0.16) {
-          const want: V3 = [Math.cos(heading), 0, Math.sin(heading)];
-          const c = Math.max(-1, Math.min(1, dot(dir, want)));
-          const turn = Math.min(Math.acos(c), 0.2);
-          if (turn > 1e-4) {
-            const perp = norm(sub(want, mul(dir, c)));
-            dir = norm(add(mul(dir, Math.cos(turn)), mul(perp, Math.sin(turn))));
-          }
-        }
-        let q = add(p, mul(dir, l));
-        q[1] = Math.min(q[1], top);
-        const r = len(q);
-        if (r > rMax) {
-          // Against the glass: turn along it, the way it was going.
-          q = mul(q, rMax / r);
-          const s = Math.sign(dir[0] * -q[2] + dir[2] * q[0]) || 1;
-          heading = Math.atan2(q[0] * s, -q[2] * s);
-          dir = [Math.cos(heading), 0, Math.sin(heading)];
-        }
-        nodes.push(q);
-        links.push(l);
-        p = q;
-      }
-      // Some fronds are stouter than others; all thin towards the tip.
-      const stout = 0.8 + 0.45 * rand();
-      const radii: number[] = [];
-      for (let i = 0; i < STIPE_NODES; i++) radii.push((0.0058 - 0.0026 * (i / (STIPE_NODES - 1))) * stout);
+      const dir = norm([Math.cos(a) * lean, 1, Math.sin(a) * lean]);
+      const heading = a + (rand() - 0.5) * 1.2;
+      const { nodes, links, radii } = traceFrondStipe(anchor, dir, heading, length, BURIAL, STIPE_NODES, waterLevel, radius, rand);
       const fi = fronds.length;
       fronds.push({ nodes, links, radii, anchor });
 
       // Blades along the frond at uneven spacings (now and then two together), each its own
       // size and shape, smaller towards the tip (younger); the last one the growing tip itself.
-      const stations: number[] = [];
-      let along = 0;
-      for (let i = 0; i < STIPE_NODES; i++) {
-        along += links[i];
-        stations.push(along);
-      }
-      const nodeAt = (arc: number): number => {
-        let node = 1;
-        while (node < STIPE_NODES - 1 && stations[node] < arc) node++;
-        return node;
-      };
-      let arc = 0.08 + 0.06 * rand();
-      let azimuth = rand() * Math.PI * 2;
-      const used = new Set<number>();
-      while (arc < length - 0.06) {
-        const pair = rand() < 0.18;
-        for (let k = 0; k < (pair ? 2 : 1); k++) {
-          let node = nodeAt(arc);
-          if (used.has(node)) node = Math.min(node + 1, STIPE_NODES - 2);
-          if (used.has(node)) continue;
-          used.add(node);
-          const young = Math.sqrt(Math.max(0, 1 - arc / length));
-          const bl = (0.13 + 0.15 * rand() ** 1.3) * (0.55 + 0.45 * young);
-          const r = rand();
-          // Usually one bladder; sometimes two or three; young blades near the tip may have none.
-          const bladders = young < 0.35 && r < 0.25 ? 0 : r < 0.62 ? 1 : r < 0.88 ? 2 : 3;
-          blades.push({
-            frond: fi,
-            attach: node,
-            azimuth: azimuth + (k ? Math.PI * (0.6 + 0.5 * rand()) : 0),
-            angle: 0.25 + 0.8 * rand(),
-            length: bl,
-            halfWidth: bl * (0.09 + 0.08 * rand()),
-            widest: 0.2 + 0.25 * rand(),
-            stalk: 0.08 + 0.14 * rand(),
-            bladders,
-            stalkLength: 0.01 + 0.009 * bladders + 0.006 * rand(),
-            seed: rand(),
-            nodes: [],
-          });
-        }
-        azimuth += Math.PI * (0.4 + 1.2 * rand());
-        arc += 0.035 + 0.1 * rand() ** 1.6;
-      }
-      blades.push({
-        frond: fi,
-        attach: STIPE_NODES - 1,
-        azimuth,
-        angle: 0.05,
-        length: 0.13 + 0.06 * rand(),
-        halfWidth: 0.014 + 0.006 * rand(),
-        widest: 0.35 + 0.15 * rand(),
-        stalk: 0.25,
-        bladders: 0,
-        stalkLength: 0.008,
-        seed: rand(),
-        nodes: [],
-      });
+      blades.push(...generateFrondBlades(fi, links, length, STIPE_NODES, rand));
     });
   }
 
   // Blade particles: the stalk's end out from the stipe at the blade's angle (round the stipe
   // at its azimuth), then the cloth laid flat along the same direction, its width round the
   // stipe.
-  for (const b of blades) {
-    const st = fronds[b.frond].nodes;
-    const i = b.attach;
-    const t = norm(sub(st[Math.min(i + 1, STIPE_NODES - 1)], st[Math.max(i - 1, 0)]));
-    const ref: V3 = Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-    const s1 = norm(cross(t, ref));
-    const s2 = cross(t, s1);
-    const out = add(mul(s1, Math.cos(b.azimuth)), mul(s2, Math.sin(b.azimuth)));
-    const dir = norm(add(mul(t, Math.cos(b.angle)), mul(out, Math.sin(b.angle))));
-    let width = cross(t, out);
-    width = norm(sub(width, mul(dir, dot(width, dir))));
-    const base = add(st[i], mul(dir, b.stalkLength));
-    b.nodes.push(base);
-    const seg = b.length / (BLADE_ROWS - 1);
-    for (let r = 0; r < BLADE_ROWS; r++) {
-      let c = add(base, mul(dir, r * seg));
-      const rc = len(c);
-      if (rc > radius - 0.03) c = mul(c, (radius - 0.03) / rc);
-      const hw = b.halfWidth * bladeRowWidth(r, b.widest, b.stalk);
-      b.nodes.push(sub(c, mul(width, hw)), c, add(c, mul(width, hw)));
-    }
-  }
+  populateBladeNodes(blades, fronds, STIPE_NODES, radius);
 
   const stipeCount = fronds.length;
   const bladeCount = blades.length;
@@ -367,20 +191,16 @@ export function buildForest(radius: number, sandLevel: number, waterLevel: numbe
 
   // Primitives: every stipe link in STIPE_SUBDIV pieces along the curve, each blade's stalk,
   // its bladders, and its cloth in two patches (left and right half) per row.
-  const prims: number[] = [];
-  fronds.forEach((_, f) => {
-    for (let i = 1; i < STIPE_NODES; i++) {
-      for (let piece = 0; piece < STIPE_SUBDIV; piece++) prims.push(PRIM_STIPE, f * STIPE_NODES + i - 1, f * STIPE_NODES + i, f | (piece << 16));
-    }
-  });
-  blades.forEach((b, j) => {
-    const first = bladeBase + j * BLADE_NODES;
-    const attach = b.frond * STIPE_NODES + b.attach;
-    prims.push(PRIM_STIPE, attach, first, b.frond | (STALK_PIECE << 16));
-    for (let k = 0; k < b.bladders; k++) prims.push(PRIM_BLADDER, attach, first, j | (k << 16) | (b.bladders << 20));
-    for (let r = 0; r < BLADE_ROWS - 1; r++) {
-      for (let col = 0; col < 2; col++) prims.push(PRIM_BLADE, first + 1 + r * BLADE_COLS + col, first, j | (r << 16) | (col << 24));
-    }
+  const prims = buildKelpPrimitives(fronds.length, blades, bladeBase, {
+    stipeNodes: STIPE_NODES,
+    stipeSubdiv: STIPE_SUBDIV,
+    bladeNodes: BLADE_NODES,
+    bladeRows: BLADE_ROWS,
+    bladeCols: BLADE_COLS,
+    stalkPiece: STALK_PIECE,
+    primStipe: PRIM_STIPE,
+    primBladder: PRIM_BLADDER,
+    primBlade: PRIM_BLADE,
   });
 
   return {
@@ -394,6 +214,6 @@ export function buildForest(radius: number, sandLevel: number, waterLevel: numbe
     chain,
     aux,
     aux2,
-    prims: new Uint32Array(prims),
+    prims,
   };
 }

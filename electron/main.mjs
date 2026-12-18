@@ -4,15 +4,16 @@
 
 import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { desktopScene } from './desktop.mjs';
+import { buildPageUrl, computeViewerBounds, isAllowedDesktopGlobe, isAllowedNavigation } from './mainHelpers.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const useDist = app.isPackaged || process.env.GLOBES_DIST === '1';
 const preload = path.join(root, 'electron', 'preload.cjs');
 
 /** Globes that can go on the desktop (the page asks by id). */
-const DESKTOP_GLOBES = new Set(['water', 'koi', 'kelp']);
+const DESKTOP_GLOBES = new Set(['water', 'koi', 'kelp', 'reef', 'foam']);
 /** Size of a globe on the desktop (its window), in pixels. */
 const DESKTOP_SIZE = { width: 460, height: 460 };
 
@@ -34,17 +35,13 @@ let devUrl = null;
 
 /** The page's URL with these query parameters (plus any from GLOBES_QUERY, for development). */
 async function pageUrl(query = {}) {
-  const params = new URLSearchParams(process.env.GLOBES_QUERY ?? '');
-  for (const [k, v] of Object.entries(query)) params.set(k, v);
-  const search = params.size ? `?${params}` : '';
-  if (useDist) return pathToFileURL(path.join(root, 'dist', 'index.html')).href + search;
-  if (!devUrl) {
+  if (!useDist && !devUrl) {
     const { createServer } = await import('vite');
     devServer = await createServer({ root, server: { port: 5173, strictPort: false } });
     await devServer.listen();
     devUrl = devServer.resolvedUrls.local[0];
   }
-  return devUrl + search;
+  return buildPageUrl({ useDist, root, devUrl: devUrl ?? '', envQuery: process.env.GLOBES_QUERY ?? '', query });
 }
 
 const webPreferences = {
@@ -55,12 +52,18 @@ const webPreferences = {
   backgroundThrottling: false,
 };
 
+function guardNavigation(win, expectedUrl) {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedNavigation(url, expectedUrl)) event.preventDefault();
+  });
+}
+
 /** The app: the collection, one globe at a time. It opens at 16:9, and takes any shape after. */
 async function createAppWindow(globe) {
-  const area = screen.getPrimaryDisplay().workArea;
-  const height = Math.round(Math.min(1080, area.height * 0.8, (area.width * 0.8 * 9) / 16));
+  const { width, height } = computeViewerBounds(screen.getPrimaryDisplay().workArea);
   const win = new BrowserWindow({
-    width: Math.round((height * 16) / 9),
+    width,
     height,
     useContentSize: true,
     minWidth: 480,
@@ -73,7 +76,14 @@ async function createAppWindow(globe) {
     webPreferences,
   });
   if (!hidden) win.once('ready-to-show', () => win.show());
-  await win.loadURL(await pageUrl(globe ? { globe } : {}));
+  try {
+    const url = await pageUrl(globe ? { globe } : {});
+    guardNavigation(win, url);
+    await win.loadURL(url);
+  } catch (err) {
+    if (!win.isDestroyed()) win.destroy();
+    throw err;
+  }
   return win;
 }
 
@@ -96,7 +106,14 @@ async function createDesktopWindow(globe) {
     webPreferences,
   });
   win.once('ready-to-show', () => win.show());
-  await win.loadURL(await pageUrl({ mode: 'desktop', globe }));
+  try {
+    const url = await pageUrl({ mode: 'desktop', globe });
+    guardNavigation(win, url);
+    await win.loadURL(url);
+  } catch (err) {
+    if (!win.isDestroyed()) win.destroy();
+    throw err;
+  }
   return win;
 }
 
@@ -104,11 +121,18 @@ async function createDesktopWindow(globe) {
 // never runs out of windows and quits in between). Only one globe is ever simulated: the new
 // window's page is still starting up when the viewer goes.
 ipcMain.handle('globes:add-to-desktop', async (event, globe) => {
-  if (!DESKTOP_GLOBES.has(globe)) throw new Error(`Unknown globe: ${globe}`);
+  if (!isAllowedDesktopGlobe(globe, DESKTOP_GLOBES)) throw new Error(`Unknown globe: ${globe}`);
   const viewer = BrowserWindow.fromWebContents(event.sender);
   const done = createDesktopWindow(globe);
   viewer?.close();
-  await done;
+  try {
+    await done;
+  } catch (err) {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      await createAppWindow(globe).catch((e) => console.error('[globes] failed to restore viewer:', e));
+    }
+    throw err;
+  }
 });
 
 // The desktop globe's page asks for what lies behind it (the wallpaper) and where it is.
@@ -125,8 +149,12 @@ ipcMain.handle('globes:desktop-menu', (event, globe) => {
     {
       label: 'Open Globes',
       click: async () => {
-        await createAppWindow(DESKTOP_GLOBES.has(globe) ? globe : undefined);
-        win.close();
+        try {
+          await createAppWindow(isAllowedDesktopGlobe(globe, DESKTOP_GLOBES) ? globe : undefined);
+          win.close();
+        } catch (err) {
+          console.error('[globes] failed to open viewer:', err);
+        }
       },
     },
     { type: 'separator' },
@@ -134,9 +162,18 @@ ipcMain.handle('globes:desktop-menu', (event, globe) => {
   ]).popup({ window: win });
 });
 
-app.whenReady().then(() => createAppWindow());
+app.whenReady().then(() =>
+  createAppWindow().catch((err) => {
+    console.error('[globes] failed to start viewer:', err);
+    app.quit();
+  }),
+);
 
 app.on('window-all-closed', async () => {
-  await devServer?.close();
+  try {
+    await devServer?.close();
+  } catch (err) {
+    console.error('[globes] failed to close dev server:', err);
+  }
   app.quit();
 });

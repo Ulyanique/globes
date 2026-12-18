@@ -33,6 +33,8 @@ export interface Desk {
   info: DesktopSceneInfo;
   /** For debugging: the crop as an image URL, to show behind the page (?debugbg). */
   url(): Promise<string>;
+  /** Revokes any object URL previously returned by url(). */
+  revokeUrl(): void;
 }
 
 /** The wallpaper's place on the monitor for GNOME's picture-options: scale and offset of its pixels. */
@@ -70,13 +72,21 @@ export async function loadDesk(info: DesktopSceneInfo): Promise<Desk> {
   }
   const bitmap = canvas.transferToImageBitmap();
 
-  const texture = new THREE.Texture(bitmap as unknown as HTMLImageElement);
+  const texture = new THREE.Texture(bitmap);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.flipY = false;
   texture.generateMipmaps = false;
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
+
+  let objectUrl: string | null = null;
+  const revokeUrl = (): void => {
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+  };
 
   return {
     texture,
@@ -85,8 +95,12 @@ export async function loadDesk(info: DesktopSceneInfo): Promise<Desk> {
     url: async () => {
       const c = new OffscreenCanvas(crop.width, crop.height);
       (c.getContext('2d') as OffscreenCanvasRenderingContext2D).drawImage(bitmap, 0, 0);
-      return URL.createObjectURL(await c.convertToBlob());
+      const next = URL.createObjectURL(await c.convertToBlob());
+      revokeUrl();
+      objectUrl = next;
+      return next;
     },
+    revokeUrl,
   };
 }
 

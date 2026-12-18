@@ -66,13 +66,25 @@ export class Cursor {
     window.addEventListener('pointerdown', this.onDown, { passive: true });
     window.addEventListener('pointerup', this.onUp, { passive: true });
     window.addEventListener('pointercancel', this.onUp, { passive: true });
-    document.documentElement.addEventListener('mouseleave', () => this.show(false));
-    window.addEventListener('blur', () => {
-      this.root.classList.remove('is-down');
-      this.ctrl = false;
-    });
+    window.addEventListener('click', this.onClick, { passive: true });
+    document.documentElement.addEventListener('mouseleave', this.onLeave);
+    window.addEventListener('blur', this.onBlur);
     window.addEventListener('keydown', this.onKey, { passive: true });
     window.addEventListener('keyup', this.onKey, { passive: true });
+  }
+
+  dispose(): void {
+    window.removeEventListener('pointermove', this.onMove);
+    window.removeEventListener('pointerdown', this.onDown);
+    window.removeEventListener('pointerup', this.onUp);
+    window.removeEventListener('pointercancel', this.onUp);
+    window.removeEventListener('click', this.onClick);
+    document.documentElement.removeEventListener('mouseleave', this.onLeave);
+    window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('keyup', this.onKey);
+    document.documentElement.classList.remove('custom-cursor');
+    this.root.remove();
   }
 
   /** Fades the pointer out (while viewing a globe, when it rests) or back in. */
@@ -125,6 +137,7 @@ export class Cursor {
       // (Back in the window: the ring starts where the pointer is, not where it left.)
       this.ringX = e.clientX;
       this.ringY = e.clientY;
+      this.ring.style.transform = `translate3d(${this.ringX}px, ${this.ringY}px, 0)`;
       this.show(true);
     }
     this.x = e.clientX;
@@ -138,16 +151,37 @@ export class Cursor {
     if (e.pointerType === 'touch') return;
     this.onMove(e);
     this.root.classList.add('is-down');
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const ripple = document.createElement('span');
     ripple.className = 'cursor-ripple';
     ripple.style.left = `${e.clientX}px`;
     ripple.style.top = `${e.clientY}px`;
-    ripple.addEventListener('animationend', () => ripple.remove(), { once: true });
+    const remove = () => {
+      window.clearTimeout(timer);
+      ripple.remove();
+    };
+    const timer = window.setTimeout(remove, 1000);
+    ripple.addEventListener('animationend', remove, { once: true });
     this.root.append(ripple);
   };
 
   private onUp = (): void => {
     this.root.classList.remove('is-down');
+  };
+
+  private onClick = (e: MouseEvent): void => {
+    // Re-check after button handlers run (e.g. clicking prev/next onto the first/last globe disables it).
+    this.overControl = e.target instanceof Element && e.target.closest(INTERACTIVE) !== null;
+  };
+
+  private onLeave = (): void => {
+    this.show(false);
+  };
+
+  private onBlur = (): void => {
+    this.root.classList.remove('is-down');
+    this.overControl = false;
+    this.ctrl = false;
   };
 
   private onKey = (e: KeyboardEvent): void => {

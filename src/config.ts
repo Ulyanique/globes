@@ -166,28 +166,39 @@ export const simConfig: SimConfig = {
   moteGrid: 48,
 };
 
+const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
 /** Dev-time overrides, e.g. ?res=96&iters=80&flip=0.9 */
 export function applyUrlOverrides(cfg: SimConfig): SimConfig {
   const q = new URLSearchParams(location.search);
   const num = (key: string) => {
     const v = q.get(key);
-    return v === null || v === '' || Number.isNaN(Number(v)) ? undefined : Number(v);
+    if (v === null || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
   };
   const out = { ...cfg };
   const res = num('res');
-  if (res !== undefined) out.gridRes = Math.max(16, Math.round(res / 2) * 2);
-  out.particlesPerCell = num('ppc') ?? out.particlesPerCell;
-  out.pressureIterations = num('iters') ?? out.pressureIterations;
-  out.flipRatio = num('flip') ?? out.flipRatio;
-  out.fillFraction = num('fill') ?? out.fillFraction;
+  if (res !== undefined) out.gridRes = clamp(Math.round(res / 2) * 2, 16, 256);
+  const ppc = num('ppc');
+  if (ppc !== undefined) out.particlesPerCell = Math.max(1, Math.round(ppc));
+  const iters = num('iters');
+  if (iters !== undefined) out.pressureIterations = Math.max(0, Math.round(iters));
+  const flip = num('flip');
+  if (flip !== undefined) out.flipRatio = clamp(flip, 0, 1);
+  const fill = num('fill');
+  if (fill !== undefined) out.fillFraction = clamp(fill, 0.05, 0.95);
   out.gravity = num('g') ?? out.gravity;
   out.driftCorrection = num('drift') ?? out.driftCorrection;
-  out.sor = num('sor') ?? out.sor;
+  const sor = num('sor');
+  if (sor !== undefined) out.sor = clamp(sor, 0.01, 1.99);
   out.affineStrength = num('affine') ?? out.affineStrength;
-  out.damping = num('damp') ?? out.damping;
+  const damp = num('damp');
+  if (damp !== undefined) out.damping = Math.max(0, damp);
   out.seedJitter = num('jitter') ?? out.seedJitter;
   out.ghostBand = num('ghost') ?? out.ghostBand;
-  out.minOpenFace = num('minw') ?? out.minOpenFace;
+  const minw = num('minw');
+  if (minw !== undefined) out.minOpenFace = clamp(minw, 0, 1);
   out.sandLevel = num('sand') ?? out.sandLevel;
   out.sandReposeDeg = num('repose') ?? out.sandReposeDeg;
   out.sandFlowSpeed = num('sandflow') ?? out.sandFlowSpeed;

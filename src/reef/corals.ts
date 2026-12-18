@@ -6,8 +6,10 @@
 // reefWGSL.ts.)
 
 import { rockHeight } from './rock';
+import { mulberry32 } from '../math/random';
+import { add, cross, mul, rotate, unit as norm, type Vec3 } from '../math/vec3';
 
-type V3 = [number, number, number];
+type V3 = Vec3;
 
 /** Where the colonies grow (on the rock: floor x, z), how many branches spring from the base,
  *  how many times each forks, how long its first stretch is, and how thick. A bush of branches
@@ -25,28 +27,6 @@ export interface CoralData {
    *  a random number. */
   info: Float32Array;
 }
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const mul = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const norm = (a: V3): V3 => mul(a, 1 / Math.max(Math.hypot(a[0], a[1], a[2]), 1e-9));
-const rotate = (v: V3, k: V3, a: number): V3 => {
-  const c = Math.cos(a);
-  const s = Math.sin(a);
-  return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c)));
-};
 
 export function buildCorals(): CoralData {
   const segs: number[] = [];

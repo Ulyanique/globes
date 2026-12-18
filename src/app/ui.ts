@@ -154,8 +154,8 @@ export class AppUI {
     t.style.setProperty('--turn', `${-outline.angle}rad`); // (its art and label stay upright)
   }
 
-  toast(html: string, ms = 3200): void {
-    this.toastEl.innerHTML = html;
+  toast(message: string, ms = 3200): void {
+    this.toastEl.textContent = message;
     this.toastEl.classList.add('is-on');
     window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.remove('is-on'), ms);
@@ -164,7 +164,12 @@ export class AppUI {
   /** The first frame is up: lift the splash. */
   ready(): void {
     this.splash.classList.add('is-done');
-    this.splash.addEventListener('transitionend', () => this.splash.remove(), { once: true });
+    const remove = () => {
+      window.clearTimeout(timer);
+      this.splash.remove();
+    };
+    const timer = window.setTimeout(remove, 1200);
+    this.splash.addEventListener('transitionend', remove, { once: true });
   }
 
   /** Something went wrong before the globe could start. */
@@ -180,5 +185,7 @@ export class AppUI {
     this.prevBtn.disabled = index <= 0;
     this.nextBtn.disabled = index >= GLOBES.length - 1;
     this.desktopBtn.hidden = !!e.comingSoon || !this.desktop;
+    const art = this.teaser.querySelector('.teaser-art');
+    if (art && 'style' in art) (art as SVGElement).style.display = e.kelp ? '' : 'none';
   }
 }

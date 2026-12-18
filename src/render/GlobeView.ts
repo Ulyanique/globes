@@ -6,73 +6,25 @@
 import * as THREE from 'three/webgpu';
 import {
   cameraPosition,
-  float,
   positionWorld,
-  select,
   texture,
   texture3D,
   uniform,
   varying,
-  vec4,
-  wgsl,
-  wgslFn,
 } from 'three/tsl';
 import type { GlobeConfig, LightConfig } from '../config';
-import { KOI_FIELD } from '../fish/koiWGSL';
-import { CLOWN_FIELD, CLOWN_FISH } from '../fish/clownWGSL';
 import type { KelpForest } from '../kelp/KelpForest';
 import type { Reef } from '../reef/Reef';
 import { FluidSim, SURFACE_ISO } from '../sim/FluidSim';
-import { AERATION_N, FOAM_MAP_N } from '../sim/Foam';
 import { TLAS_PARAM } from '../rt/rt';
 import { TlasBinding } from '../rt/tlasBinding';
-import { envWGSL, globeHelpersWGSL, globeShadeWGSL } from './shaders';
+import { buildGlobePassMeshes, createGlobePassMaterial, type GlobePass } from './globeMaterials';
+import { buildGlobeTextureBindings } from './globeTextures';
 
 /** Where the backdrop's soft glow lies (a direction from the camera): behind the globe, where
  *  it rests in the middle of the view. Shared by the backdrop, its map and the globe, so the
  *  glass bends what surrounds it. */
 export const envGlow = uniform(new THREE.Vector3(0, -0.12, -1).normalize());
-
-/** Wraps one of the solver's 2D maps (sand thickness, caustics) for sampling in TSL. */
-function mapTexture(gpuTexture: GPUTexture, size: number): THREE.Texture {
-  const tex = new THREE.ExternalTexture(gpuTexture);
-  (tex as unknown as { image: object }).image = { width: size, height: size };
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.generateMipmaps = false;
-  return tex;
-}
-
-/** Wraps a float texture the shader only reads texel by texel (textureLoad: no filtering, so
- *  three.js binds it unfilterable and with no sampler). */
-function texelTexture(gpuTexture: GPUTexture, depth = 0): THREE.Texture {
-  const tex = new THREE.ExternalTexture(gpuTexture);
-  if (depth > 0) (tex as unknown as { is3DTexture: boolean }).is3DTexture = true;
-  (tex as unknown as { image: object }).image = { width: gpuTexture.width, height: gpuTexture.height, ...(depth > 0 ? { depth } : {}) };
-  tex.type = THREE.FloatType;
-  tex.minFilter = THREE.NearestFilter;
-  tex.magFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  return tex;
-}
-
-/** Wraps the solver's density texture so three.js can sample it as a texture_3d<f32>. */
-function densityTexture(sim: FluidSim): THREE.Texture {
-  const tex = new THREE.ExternalTexture(sim.densityTexture);
-  const flags = tex as unknown as { is3DTexture: boolean };
-  flags.is3DTexture = true;
-  (tex as unknown as { image: object }).image = { width: sim.renderN, height: sim.renderN, depth: sim.renderN };
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  (tex as unknown as { wrapR: number }).wrapR = THREE.ClampToEdgeWrapping;
-  tex.generateMipmaps = false;
-  return tex;
-}
-
 
 /** Which globe shader is drawn: the plain one (and the koi's pass), the kelp globe's, the reef's,
  *  the sea foam globe's. */
@@ -129,46 +81,12 @@ export class GlobeView {
     const desktop = 'desktop' in outside ? outside.desktop : null;
     this.outerRadius = globe.outerRadius;
     this.uLit.value.set(sim.restLevel, light.shaftScatter, 0, sim.moteN);
-    const tex = densityTexture(sim);
     const o = sim.origin;
     const vol = uniform(new THREE.Vector4(o[0], o[1], o[2], 1 / (2 * sim.halfSize)));
     // x: iso level, y: march step, z: normal stencil offset, w: inward probe for the medium at the glass
     const v = sim.renderVoxel;
     const prm = uniform(new THREE.Vector4(SURFACE_ISO, 0.6 * v, 1.75 * v, 2.0 * v));
-
-    const sand = mapTexture(sim.sandTexture, sim.sandN);
-    const caustics = mapTexture(sim.causticTexture, sim.causticN);
-    const shafts = new THREE.ExternalTexture(sim.lightTexture);
-    (shafts as unknown as { is3DTexture: boolean }).is3DTexture = true;
-    (shafts as unknown as { image: object }).image = { width: sim.lightN, height: sim.lightN, depth: sim.lightN };
-    shafts.minFilter = THREE.LinearFilter;
-    shafts.magFilter = THREE.LinearFilter;
-    shafts.wrapS = THREE.ClampToEdgeWrapping;
-    shafts.wrapT = THREE.ClampToEdgeWrapping;
-    (shafts as unknown as { wrapR: number }).wrapR = THREE.ClampToEdgeWrapping;
-    shafts.generateMipmaps = false;
-    const motes = new THREE.ExternalTexture(sim.moteTexture);
-    (motes as unknown as { is3DTexture: boolean }).is3DTexture = true;
-    (motes as unknown as { image: object }).image = { width: sim.moteN * (FluidSim.MOTE_K + 1), height: sim.moteN, depth: sim.moteN };
-    motes.type = THREE.FloatType;
-    motes.minFilter = THREE.NearestFilter;
-    motes.magFilter = THREE.NearestFilter;
-    motes.generateMipmaps = false;
-    const pose = new THREE.ExternalTexture(koiPose);
-    (pose as unknown as { image: object }).image = { width: koiPose.width, height: 1 };
-    pose.type = THREE.FloatType;
-    pose.minFilter = THREE.NearestFilter;
-    pose.magFilter = THREE.NearestFilter;
-    pose.generateMipmaps = false;
-    const field = new THREE.ExternalTexture(sim.koiField);
-    (field as unknown as { is3DTexture: boolean }).is3DTexture = true;
-    (field as unknown as { image: object }).image = { width: KOI_FIELD[0], height: KOI_FIELD[1], depth: KOI_FIELD[2] };
-    field.minFilter = THREE.LinearFilter;
-    field.magFilter = THREE.LinearFilter;
-    field.wrapS = THREE.ClampToEdgeWrapping;
-    field.wrapT = THREE.ClampToEdgeWrapping;
-    (field as unknown as { wrapR: number }).wrapR = THREE.ClampToEdgeWrapping;
-    field.generateMipmaps = false;
+    const texBindings = buildGlobeTextureBindings(sim, koiPose, kelp, reef, clownPose);
     // (Linearly filtered, as three.js binds no sampler for a nearest-filtered texture.)
     const bg = 'desktop' in outside ? outside.desktop : outside.ocean;
     // On the ray tracing hardware (where the device has it: sim.rt), the shader traces the
@@ -190,30 +108,13 @@ export class GlobeView {
       prm,
       aaRight: this.uAARight,
       aaUp: this.uAAUp,
-      densTex: texture3D(tex),
-      densSamp: texture3D(tex),
-      sandTex: texture(sand),
-      sandSamp: texture(sand),
-      causticTex: texture(caustics),
-      causticSamp: texture(caustics),
-      poseTex: texture(pose),
       lit: this.uLit,
-      lightTex: texture3D(shafts),
-      lightSamp: texture3D(shafts),
-      moteTex: texture3D(motes),
-      fieldTex: texture3D(field),
-      fieldSamp: texture3D(field),
       bgTex: texture(bg),
       bgSamp: texture(bg),
       deskM: this.uDeskM,
       deskPlane: this.uDeskPlane,
       glow: envGlow,
-      kelpCellTex: texture3D(texelTexture(kelp.cellTexture, kelp.cellTexture.depthOrArrayLayers)),
-      kelpRefTex: texture(texelTexture(kelp.refTexture)),
-      kelpPrimTex: texture(texelTexture(kelp.primTexture)),
-      // Every globe's splash (Splash.ts): its bubbles and spray, its drops on the glass.
-      splashTex: texture3D(texelTexture(sim.splash.grid, sim.splash.grid.depthOrArrayLayers)),
-      dropTex: texture(texelTexture(sim.splash.drops)),
+      ...texBindings.base,
       ...(tlas ? { [TLAS_PARAM]: texture3D(tlas.texture) } : {}),
     };
     const samplePos = varying(positionWorld, 'v_samplePos').setInterpolation(
@@ -222,128 +123,42 @@ export class GlobeView {
     );
     const perSample = samplesPerPixel >= 4;
     const koiInputs = perSample ? { ...inputs, fragPos: samplePos } : inputs;
-    // (The reef's passes find its anemone's grid where the kelp's passes find the forest's, and its
-    // clownfish where the koi's passes find the koi.)
-    const clownTex = new THREE.ExternalTexture(clownPose);
-    (clownTex as unknown as { image: object }).image = { width: clownPose.width, height: CLOWN_FISH };
-    clownTex.type = THREE.FloatType;
-    clownTex.minFilter = THREE.NearestFilter;
-    clownTex.magFilter = THREE.NearestFilter;
-    clownTex.generateMipmaps = false;
-    const clownField = new THREE.ExternalTexture(sim.clownField);
-    (clownField as unknown as { is3DTexture: boolean }).is3DTexture = true;
-    (clownField as unknown as { image: object }).image = { width: CLOWN_FIELD[0], height: CLOWN_FIELD[1], depth: CLOWN_FIELD[2] * CLOWN_FISH };
-    clownField.minFilter = THREE.LinearFilter;
-    clownField.magFilter = THREE.LinearFilter;
-    clownField.wrapS = THREE.ClampToEdgeWrapping;
-    clownField.wrapT = THREE.ClampToEdgeWrapping;
-    (clownField as unknown as { wrapR: number }).wrapR = THREE.ClampToEdgeWrapping;
-    clownField.generateMipmaps = false;
-    const reefGrid = {
-      kelpCellTex: texture3D(texelTexture(reef.cellTexture, reef.cellTexture.depthOrArrayLayers)),
-      kelpRefTex: texture(texelTexture(reef.refTexture)),
-      kelpPrimTex: texture(texelTexture(reef.primTexture)),
-      poseTex: texture(clownTex),
-      fieldTex: texture3D(clownField),
-      fieldSamp: texture3D(clownField),
-    };
-    // The sea foam globe's foam map and bubbles (Foam.ts).
+    const reefGrid = texBindings.reefOverride;
     const ww = sim.whitewater;
-    const foamMap = new THREE.ExternalTexture(ww.map);
-    (foamMap as unknown as { image: object }).image = { width: FOAM_MAP_N, height: FOAM_MAP_N };
-    foamMap.minFilter = THREE.LinearMipmapLinearFilter;
-    foamMap.magFilter = THREE.LinearFilter;
-    foamMap.wrapS = THREE.ClampToEdgeWrapping;
-    foamMap.wrapT = THREE.ClampToEdgeWrapping;
-    foamMap.anisotropy = 16;
-    foamMap.generateMipmaps = false;
-    const aeration = new THREE.ExternalTexture(ww.aeration);
-    (aeration as unknown as { is3DTexture: boolean }).is3DTexture = true;
-    (aeration as unknown as { image: object }).image = { width: AERATION_N, height: AERATION_N, depth: AERATION_N };
-    aeration.minFilter = THREE.LinearFilter;
-    aeration.magFilter = THREE.LinearFilter;
-    aeration.wrapS = THREE.ClampToEdgeWrapping;
-    aeration.wrapT = THREE.ClampToEdgeWrapping;
-    (aeration as unknown as { wrapR: number }).wrapR = THREE.ClampToEdgeWrapping;
-    aeration.generateMipmaps = false;
-    const foamInputs = {
-      foamTex: texture(foamMap),
-      foamSamp: texture(foamMap),
-      aerTex: texture3D(aeration),
-      aerSamp: texture3D(aeration),
-      foamPart: texture(texelTexture(ww.particles)),
-      foamBins: texture(texelTexture(ww.binTex)),
-    };
+    const foamInputs = texBindings.foamOverride;
     const onDesktop = desktop !== null;
-    // pass: 'main' (the plain globe; marks pixels for the koi pass), 'koi' (redraws them, per
-    // sample, with the fish), 'kelp' (the kelp globe: one ray per pixel; marks the pixels near an
-    // edge) and 'kelpAA' (redraws those, one ray per MSAA sample, so edges are smoothed only
-    // where there are any); 'reef' and 'reefAA' likewise for the reef globe.
-    // 'foam': the sea foam globe (the plain pass's, with its water and its foam).
-    // hardware: trace with the ray tracing hardware (where the device has it).
-    type Pass = 'main' | 'koi' | 'kelp' | 'kelpAA' | 'reef' | 'reefAA' | 'foam';
-    const makeMaterial = (pass: Pass, hardware = rt !== null): THREE.MeshBasicNodeMaterial => {
-      const withKoi = pass === 'koi';
-      const withKelp = pass === 'kelp' || pass === 'kelpAA';
-      const withReef = pass === 'reef' || pass === 'reefAA';
-      const withClown = pass === 'reefAA';
-      const foam = pass === 'foam' ? { colour: foamColour, ...ww.look } : null;
-      // (The plain and sea foam passes, with MSAA: one ray an invocation, run once per sample, as
-      // the redrawing passes are. One of a pixel's samples gathers the water's light for all, in
-      // the koi's pass as in the plain one: a pixel the koi's pass draws in part gathers it once.)
-      const perSampleWater = perSample && (pass === 'main' || pass === 'foam');
-      const oneGather = perSampleWater || (perSample && pass === 'koi');
-      const shade = wgslFn(globeShadeWGSL(hardware, foam !== null, oneGather), [wgsl(envWGSL(light)), wgsl(globeHelpersWGSL(globe, light, withKoi, onDesktop, withKelp, withReef, withReef ? reefClarity : 1, withClown, hardware, foam))]);
-      const m = new THREE.MeshBasicNodeMaterial();
-      const redraw = pass === 'koi' || pass === 'kelpAA' || pass === 'reefAA';
-      const edges = pass === 'kelp' || pass === 'reef';
-      let passInputs = redraw || perSampleWater ? koiInputs : inputs;
-      if (withReef) passInputs = { ...passInputs, ...reefGrid };
-      if (foam) passInputs = { ...passInputs, ...foamInputs };
-      if (!hardware) passInputs = Object.fromEntries(Object.entries(passInputs).filter(([k]) => k !== TLAS_PARAM)) as typeof passInputs;
-      // (One variable: the depth and the colour both read the same trace.) Its w carries the
-      // pixel's coverage, plus 2 where the second pass must redraw it.
-      const traced = (shade(passInputs) as unknown as ReturnType<typeof vec4>).toVar('globesTraced');
-      const marked = traced.w.greaterThan(1.5);
-      const alpha = traced.w.sub(select(marked, float(2.0), float(0.0)));
-      m.colorNode = vec4(traced.xyz, onDesktop ? alpha : 1.0) as unknown as typeof m.colorNode;
-      if (pass === 'main' || edges) m.depthNode = select(marked, float(1.0), float(0.0)) as unknown as typeof m.depthNode;
-      if (redraw) {
-        m.depthFunc = THREE.LessDepth;
-        m.depthWrite = false;
-      }
-      if (onDesktop) {
-        // Clear around the globe: the colour is already weighted by coverage, written as is.
-        m.transparent = true;
-        m.blending = THREE.NoBlending;
-      }
-      return m;
+    const matCtx = {
+      globe,
+      light,
+      perSample,
+      onDesktop,
+      reefClarity,
+      foamColour,
+      foamLook: ww.look,
+      inputs,
+      koiInputs,
+      reefGrid,
+      foamInputs,
     };
+    const makeMaterial = (pass: GlobePass, hardware = rt !== null): THREE.MeshBasicNodeMaterial =>
+      createGlobePassMaterial(matCtx, pass, hardware);
 
-    // Slightly larger than the glass so the analytic sphere is never clipped by tessellation.
-    const geometry = new THREE.SphereGeometry(globe.outerRadius * 1.012, 128, 96);
-    this.mesh = new THREE.Group();
-    this.mainMesh = new THREE.Mesh(geometry, makeMaterial('main'));
-    this.koiMesh = new THREE.Mesh(geometry, makeMaterial('koi'));
-    this.kelpMesh = new THREE.Mesh(geometry, makeMaterial('kelp'));
-    this.kelpAAMesh = new THREE.Mesh(geometry, makeMaterial('kelpAA'));
-    this.reefMesh = new THREE.Mesh(geometry, makeMaterial('reef'));
-    this.reefAAMesh = new THREE.Mesh(geometry, makeMaterial('reefAA'));
-    this.foamMesh = new THREE.Mesh(geometry, makeMaterial('foam'));
-    for (const m of [this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, this.foamMesh]) m.frustumCulled = false;
-    this.koiMesh.renderOrder = 1;
-    this.kelpAAMesh.renderOrder = 1;
-    this.reefAAMesh.renderOrder = 1;
+    const meshes = buildGlobePassMeshes(globe.outerRadius, makeMaterial);
+    this.mesh = meshes.group;
+    this.mainMesh = meshes.mainMesh;
+    this.koiMesh = meshes.koiMesh;
+    this.kelpMesh = meshes.kelpMesh;
+    this.kelpAAMesh = meshes.kelpAAMesh;
+    this.reefMesh = meshes.reefMesh;
+    this.reefAAMesh = meshes.reefAAMesh;
+    this.foamMesh = meshes.foamMesh;
     this.perSample = perSample;
-    this.mesh.add(this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, this.foamMesh);
     this.setVariant('plain');
     if (rt) {
-      // Each pass's software twin, drawn while the water churns (RtScene.tracing).
-      const passes: [THREE.Mesh, Pass][] = [[this.mainMesh, 'main'], [this.koiMesh, 'koi'], [this.kelpMesh, 'kelp'], [this.kelpAAMesh, 'kelpAA'], [this.reefMesh, 'reef'], [this.reefAAMesh, 'reefAA'], [this.foamMesh, 'foam']];
       this.tracers = {
-        meshes: passes.map(([mesh]) => mesh),
-        hardware: passes.map(([mesh]) => mesh.material as THREE.Material),
-        software: passes.map(([, pass]) => makeMaterial(pass, false)),
+        meshes: meshes.passes.map(([mesh]) => mesh),
+        hardware: meshes.passes.map(([mesh]) => mesh.material as THREE.Material),
+        software: meshes.passes.map(([, pass]) => makeMaterial(pass, false)),
         drawn: true,
       };
       if (import.meta.env.DEV) {
@@ -377,8 +192,7 @@ export class GlobeView {
     t.meshes.forEach((mesh, i) => (mesh.material = hardware ? t.hardware[i] : t.software[i]));
   }
 
-  /** Draws the kelp globe (its passes), the reef globe (its passes), the sea foam globe (its pass)
-   *  or the others (the plain pass, and the koi's). */
+  /** Draws kelp, reef, foam, or the plain globe and koi passes. */
   setVariant(v: GlobeVariant): void {
     this.foamMesh.visible = v === 'foam';
     this.kelpMesh.visible = v === 'kelp';
@@ -390,13 +204,14 @@ export class GlobeView {
     this.koiMesh.visible = v === 'plain';
   }
 
-  /** Builds pipelines ahead of time (their shaders are large), so no switch stalls: every
-   *  globe's (the app opens on whichever was shown last), and where the device traces in
-   *  hardware, every pass's software twin (only then may the renderer switch to them). */
-  async precompile(renderer: THREE.WebGPURenderer, camera: THREE.Camera, scene: THREE.Scene): Promise<void> {
+  /** Builds pipelines ahead of time to avoid switch stalls; tests may build only visible passes. */
+  async precompile(renderer: THREE.WebGPURenderer, camera: THREE.Camera, scene: THREE.Scene, visibleOnly = false): Promise<void> {
     const t = this.tracers;
-    const jobs = [this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, this.foamMesh].map((mesh): [THREE.Mesh, THREE.Material] => [mesh, mesh.material as THREE.Material]);
-    t?.meshes.forEach((mesh, i) => jobs.push([mesh, t.software[i]]));
+    const maxTex = (renderer.backend as { device?: GPUDevice }).device?.limits.maxSampledTexturesPerShaderStage ?? Infinity;
+    const jobs = [this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, ...(maxTex >= 17 ? [this.foamMesh] : [])]
+      .filter((mesh) => !visibleOnly || mesh.visible)
+      .map((mesh): [THREE.Mesh, THREE.Material] => [mesh, mesh.material as THREE.Material]);
+    t?.meshes.forEach((mesh, i) => { if (!visibleOnly || mesh.visible) jobs.push([mesh, t.software[i]]); });
     for (const [mesh, material] of jobs) {
       const shown = mesh.visible;
       const drawn = mesh.material;
@@ -407,7 +222,7 @@ export class GlobeView {
       mesh.material = drawn;
       await done;
     }
-    if (t) this.sim.rt!.canSwitch = true;
+    if (t && !visibleOnly) this.sim.rt!.canSwitch = true;
   }
 
   /** On the desktop: where the desktop is (see globes_bg). */

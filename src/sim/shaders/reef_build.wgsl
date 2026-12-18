@@ -42,29 +42,6 @@ const SHADE_FP: f32 = 16777216.0; // 2^24 (areas)
 // little thicker, so the crown shades what is under it as densely as it looks.
 const SHADOW_BOOST: f32 = 1.3;
 
-fn reefTouch() {
-  _ = P.n;
-  _ = arrayLength(&rPos);
-  _ = arrayLength(&rInfo);
-  _ = arrayLength(&rLook);
-  _ = arrayLength(&rPrim);
-  _ = arrayLength(&rVert);
-  _ = arrayLength(&rBox);
-  _ = arrayLength(&cellCount);
-  _ = arrayLength(&cellFill);
-  _ = arrayLength(&cellRange);
-  _ = arrayLength(&refTotal);
-  _ = arrayLength(&shadeAcc);
-  _ = R.counts;
-  _ = arrayLength(&fishBody);
-  _ = textureDimensions(primTex);
-  _ = textureDimensions(cellTex);
-  _ = textureDimensions(refTex);
-  _ = textureDimensions(shadeTex);
-  _ = arrayLength(&rCoral);
-  _ = arrayLength(&rCoralInfo);
-}
-
 fn reefCellOf(x: vec3f) -> vec3i {
   let g = (x + vec3f(P.radius)) / (2.0 * P.radius) * f32(REEF_GRID);
   return clamp(vec3i(floor(g)), vec3i(0), vec3i(REEF_GRID - 1));
@@ -108,7 +85,6 @@ fn reefBodySim(r: f32, th: f32) -> vec3f {
 
 @compute @workgroup_size(64)
 fn reefVerts(@builtin(global_invocation_id) gid: vec3u) {
-  reefTouch();
   let v = gid.x;
   let around = REEF_AROUND;
   let rings = REEF_COLUMN_ROWS + REEF_DISC_ROWS + 2u;
@@ -159,7 +135,6 @@ fn reefVerts(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(64)
 fn reefPrims(@builtin(global_invocation_id) gid: vec3u) {
-  reefTouch();
   let i = gid.x;
   if (i >= u32(R.counts.z)) { return; }
   let pr = rPrim[i];
@@ -297,7 +272,6 @@ fn reefPrims(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(4, 4, 4)
 fn reefAlloc(@builtin(global_invocation_id) gid: vec3u) {
-  reefTouch();
   if (any(gid >= vec3u(u32(REEF_GRID)))) { return; }
   let c = reefCellIndex(vec3i(gid));
   var n = atomicLoad(&cellCount[c]);
@@ -313,7 +287,6 @@ fn reefAlloc(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(64)
 fn reefFill(@builtin(global_invocation_id) gid: vec3u) {
-  reefTouch();
   let i = gid.x;
   if (i >= u32(R.counts.z)) { return; }
   let lo = rBox[2u * i].xyz;
@@ -341,7 +314,6 @@ fn reefFill(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(4, 4, 4)
 fn reefShade(@builtin(global_invocation_id) gid: vec3u) {
-  reefTouch();
   let n = u32(SHADE_GRID);
   if (any(gid >= vec3u(n))) { return; }
   let i = gid.x + n * (gid.y + n * gid.z);
