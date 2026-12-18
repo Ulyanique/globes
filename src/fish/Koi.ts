@@ -117,6 +117,7 @@ export class Koi implements Feeder {
   }
 
   update(dtIn: number, sense: KoiSense | null, env: KoiEnv): void {
+    if (!this.visible) return;
     const n = Math.ceil(dtIn * 30 - 1e-6);
     for (let i = 0; i < n; i++) {
       stepKoiTick(

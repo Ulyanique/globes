@@ -195,8 +195,11 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
     }
     const eaters = feeders();
     food.aim(eaters);
-    koi.update(dt, sim.koiSense, koiEnv());
-    sim.setKoiProbes(koi.probePoints());
+    // The water centroid is independent of koi probes; only a visible koi needs live tracking.
+    if (koi.visible) {
+      koi.update(dt, sim.koiSense, koiEnv());
+      sim.setKoiProbes(koi.probePoints());
+    }
     sim.koiVisible = koi.visible;
     if (reef.active) {
       const probes = sim.koiSense?.probes ?? null;

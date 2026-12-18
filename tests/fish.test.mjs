@@ -16,15 +16,16 @@ describe('shared math and fish helpers', () => {
           createTexture: () => ({}),
           queue: { writeTexture: (_dst, data) => writes.push(new Float32Array(data)) },
         };
-        const fish = new Koi(device, fishConfig, {
-          radius: globeConfig.innerRadius, level: 0.2, sandLevel: -0.8, gravity: [0, -24, 0], iso: 0.5,
-        });
+        const env = { radius: globeConfig.innerRadius, level: 0.2, sandLevel: -0.8, gravity: [0, -24, 0], iso: 0.5 };
+        const fish = new Koi(device, fishConfig, env);
         const visibleBit = 4 * KOI_TEXEL.misc + 1;
         assert.equal(writes.length, 1);
         assert.equal(writes[0][visibleBit], 1);
         fish.setVisible(false);
         assert.equal(writes.length, 2);
         assert.equal(writes[1][visibleBit], 0);
+        fish.update(1 / 60, null, env);
+        assert.equal(writes.length, 2, 'hidden koi should not tick or upload a pose');
         fish.setVisible(false);
         assert.equal(writes.length, 2, 'unchanged visibility should not upload again');
         fish.setVisible(true);
