@@ -180,8 +180,10 @@ Resting roughness after a hard shake: 0.002-0.004 voxel (0.010-0.013 without); s
 unchanged.
 
 Start-up: 2.5 s of heavily damped settling before the first frame, so the surface starts
-mirror-still. The opening globe's pipelines are compiled before the first frame; the remaining
-gallery is warmed in idle time after it appears (`src/app/world.ts`, `GlobeView.precompile`).
+mirror-still. Settling drains the GPU queue once per three readback slots, then waits for the
+latest sensor readback (`FluidSim.settle`), rather than draining after every simulated frame.
+The opening globe's pipelines are compiled before the first frame; the remaining gallery is
+warmed in idle time after it appears (`src/app/world.ts`, `GlobeView.precompile`).
 
 **Seeding** (seed.wgsl). Each globe's water is worked out once at start-up
 (`FluidSim.seedPlan`, by its fill and whether the reef's rock is in it): per column of the

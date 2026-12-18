@@ -195,9 +195,12 @@ export function stepFluidSim(sim: FluidSimState, frameDt: number, bodyAccel: Vec
   const slot = sim.pendingReadback;
   if (slot) {
     sim.pendingReadback = null;
-    startFluidReadback(slot, ({ maxSpeed, sense, rtCount }) => {
-      sim.maxSpeed = maxSpeed; sim.koiSense = sense; sim.rt?.observe(rtCount);
+    const done = startFluidReadback(slot, ({ maxSpeed, sense, rtCount }) => {
+      if (!sim.koiSense || sense.time >= sim.koiSense.time) {
+        sim.maxSpeed = maxSpeed; sim.koiSense = sense; sim.rt?.observe(rtCount);
+      }
     });
+    sim.readbackDone = Promise.all([sim.readbackDone, done]).then(() => undefined);
   }
   sim.profiler.startReadback();
 }

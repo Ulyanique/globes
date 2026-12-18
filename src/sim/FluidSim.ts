@@ -8,7 +8,7 @@ import type { Reef } from '../reef/Reef';
 import type { RtScene } from '../rt/RtScene';
 import { Foam } from './Foam';
 import { Splash } from './Splash';
-import type { StagingSlot } from './fluid/buffers';
+import { READBACK_SLOTS, type StagingSlot } from './fluid/buffers';
 import { computeFluidGridDims } from './fluid/frame';
 import type { Kernel } from './fluid/kernels';
 import { PARAMS_SIZE, PARTICLE_FLOATS, PROBES, SURFACE_ISO, type Rotation, type Vec3 } from './fluid/params';
@@ -100,6 +100,7 @@ export class FluidSim implements FluidSimState {
   emptyShadeTex: GPUTexture | null = null;
   staging: StagingSlot[] = [];
   pendingReadback: StagingSlot | null = null;
+  readbackDone: Promise<void> = Promise.resolve();
   prevDt = 0;
   frameIndex = 0;
   time = 0;
@@ -186,9 +187,18 @@ export class FluidSim implements FluidSimState {
     const dt = 1 / 60;
     const still: Vec3 = [0, 0, 0];
     const gravity: Vec3 = [0, -this.cfg.gravity, 0];
+    let inBatch = 0;
     for (let t = 0; t < seconds; t += dt) {
       this.step(dt, gravity, still, IDENTITY, 8);
+      if (++inBatch === READBACK_SLOTS) {
+        await this.device.queue.onSubmittedWorkDone();
+        await this.readbackDone;
+        inBatch = 0;
+      }
+    }
+    if (inBatch > 0) {
       await this.device.queue.onSubmittedWorkDone();
+      await this.readbackDone;
     }
     this.maxSpeed = 0;
   }

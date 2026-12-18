@@ -80,6 +80,7 @@ export interface FluidSimState {
   emptyShadeTex: GPUTexture | null;
   staging: StagingSlot[];
   pendingReadback: StagingSlot | null;
+  readbackDone: Promise<void>;
   prevDt: number;
   frameIndex: number;
   time: number;

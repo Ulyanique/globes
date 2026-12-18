@@ -55,8 +55,8 @@ export function encodeFluidReadback(
 export function startFluidReadback(
   slot: StagingSlot,
   onResult: (result: ParsedFluidReadback) => void,
-): void {
-  slot.buffer
+): Promise<void> {
+  return slot.buffer
     .mapAsync(GPUMapMode.READ)
     .then(() => {
       const result = parseFluidReadback(slot.buffer.getMappedRange(0, READBACK_SIZE), slot.time);

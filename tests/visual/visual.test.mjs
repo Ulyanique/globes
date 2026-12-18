@@ -203,6 +203,8 @@ describe('visual browser checks (@sparticuz/chromium)', { skip: !hasDist && 'dis
                 let minLum = 255;
                 let maxLum = 0;
                 const palette = new Set();
+                let centerMin = 255;
+                let centerMax = 0;
                 for (let y = 0; y < h; y++) {
                   const srcOff = y * bpr;
                   const dstOff = y * w * 4;
@@ -218,6 +220,10 @@ describe('visual browser checks (@sparticuz/chromium)', { skip: !hasDist && 'dis
                     const lum = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
                     if (lum < minLum) minLum = lum;
                     if (lum > maxLum) maxLum = lum;
+                    if (x / 4 >= w * 0.3 && x / 4 < w * 0.7 && y >= h * 0.15 && y < h * 0.85) {
+                      if (lum < centerMin) centerMin = lum;
+                      if (lum > centerMax) centerMax = lum;
+                    }
                   }
                 }
                 buf.unmap();
@@ -226,12 +232,8 @@ describe('visual browser checks (@sparticuz/chromium)', { skip: !hasDist && 'dis
                 c2.width = w;
                 c2.height = h;
                 c2.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
-                const lumAt = (x, y) => {
-                  const i = (y * w + x) * 4;
-                  return 0.2126 * out[i] + 0.7152 * out[i + 1] + 0.0722 * out[i + 2];
-                };
-                const globeContrast = lumAt(Math.floor(w / 2), Math.floor(h / 12)) - lumAt(Math.floor(w / 2), Math.floor(h / 2));
-                window.__globesCapture = { w, h, minLum, maxLum, uniqueColors: palette.size, globeContrast, dataUrl: c2.toDataURL('image/png') };
+                const centerSpan = centerMax - centerMin;
+                window.__globesCapture = { w, h, minLum, maxLum, uniqueColors: palette.size, centerSpan, dataUrl: c2.toDataURL('image/png') };
               } catch (err) {
                 window.__globesCapture = { error: err instanceof Error ? err.message : String(err) };
               }
@@ -247,7 +249,7 @@ describe('visual browser checks (@sparticuz/chromium)', { skip: !hasDist && 'dis
       window.requestAnimationFrame = (cb) => (state.captured ? 0 : origRAF.call(window, cb));
     });
 
-    await page.goto(`${server.url}/?globe=water&res=16&iters=4&aa=1&settle=0&caustics=32&manual=1&precompile=visible&center=1`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${server.url}/?globe=water&res=16&iters=4&aa=1&settle=0.05&caustics=32&manual=1&precompile=visible&center=1`, { waitUntil: 'domcontentloaded' });
     const adapterStats = await page.evaluate(async () => {
       if (!navigator.gpu) return null;
       const adapter = await navigator.gpu.requestAdapter();
@@ -271,7 +273,7 @@ describe('visual browser checks (@sparticuz/chromium)', { skip: !hasDist && 'dis
       fs.writeFileSync(path.join(outDir, 'webgpu-live.png'), Buffer.from(cap.dataUrl.split(',')[1], 'base64'));
       assert.ok(cap.maxLum - cap.minLum > 15, `expected non-uniform WebGPU output, got lum ${cap.minLum}..${cap.maxLum}`);
       assert.ok(cap.uniqueColors > 24, `expected detailed WebGPU output, got ${cap.uniqueColors} coarse colors`);
-      assert.ok(cap.globeContrast > 20, `expected a centered glass globe, got contrast ${cap.globeContrast.toFixed(1)}`);
+      assert.ok(cap.centerSpan > 80, `expected high-detail pixels in the centered globe region, got luma span ${cap.centerSpan.toFixed(1)}`);
       assert.ok(consoleWarnings.some((w) => w.includes('kelp simulation disabled')));
       assert.deepEqual(consoleErrors, []);
     } else {

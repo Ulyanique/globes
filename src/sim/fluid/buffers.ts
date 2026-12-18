@@ -5,6 +5,7 @@ import { seedSubdivisions, type SeedPlan } from './seed';
 
 /** Readback: stats (16 B), probe samples, water centroid (16 B), the ray tracing regions' counts
  *  (16 B). */
+export const READBACK_SLOTS = 3;
 export const READBACK_RT = 16 + PROBES * 32 + 16;
 export const READBACK_SIZE = READBACK_RT + 16;
 
@@ -97,7 +98,7 @@ export function createSimBuffers(
   device.queue.writeBuffer(buffers.motes, 0, plan.motes);
   device.queue.writeBuffer(buffers.sandT, 0, plan.sand);
 
-  const staging: StagingSlot[] = Array.from({ length: 3 }, (_, i) => ({
+  const staging: StagingSlot[] = Array.from({ length: READBACK_SLOTS }, (_, i) => ({
     buffer: device.createBuffer({
       label: `stats readback ${i}`,
       size: READBACK_SIZE,
