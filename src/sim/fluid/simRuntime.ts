@@ -173,7 +173,7 @@ export function stepFluidSim(sim: FluidSimState, frameDt: number, bodyAccel: Vec
   const rotArr = Array.from({ length: 9 }, (_, k) => rotation[k]);
   sim.prevRotation.set(rotArr);
   sim.globeRotation.set(rotArr);
-  const kelp = sim.kelp?.active ? sim.kelp : null;
+  const kelp = sim.kelp?.active && sim.kernels.kelpPredict ? sim.kelp : null;
   if (kelp) kelp.update(frameDt, rotation);
   const reef = sim.reef?.active ? sim.reef : null;
   const next = runFluidSubsteps({

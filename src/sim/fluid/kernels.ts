@@ -97,7 +97,8 @@ async function createKernel(
   body: string,
   entryPoint: string,
   bindingSets: Resource[][],
-  constants?: Record<string, number>,
+  constants?: Record<string, number> | undefined,
+  bindings?: number[],
 ): Promise<Kernel> {
   const prelude = body.includes('sandTex:') ? `${commonWGSL}\n${sandSampleWGSL}` : commonWGSL;
   const module = ctx.device.createShaderModule({ label: name, code: `${prelude}\n${body}` });
@@ -113,17 +114,14 @@ async function createKernel(
     compute: { module, entryPoint, ...(constants ? { constants } : {}) },
   });
   const layout = pipeline.getBindGroupLayout(0);
+  const toRes = (r: Resource) => (r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler));
   const bindGroups = bindingSets.map((set, i) =>
     ctx.device.createBindGroup({
       label: `${name} #${i}`,
       layout,
-      entries: [
-        { binding: 0, resource: { buffer: ctx.paramsBuffer } },
-        ...set.map((r, j) => ({
-          binding: j + 1,
-          resource: r instanceof GPUBuffer ? { buffer: r } : (r as GPUTextureView | GPUSampler),
-        })),
-      ],
+      entries: bindings
+        ? bindings.map((n) => ({ binding: n, resource: n === 0 ? { buffer: ctx.paramsBuffer } : toRes(set[n - 1]) }))
+        : [{ binding: 0, resource: { buffer: ctx.paramsBuffer } }, ...set.map((r, j) => ({ binding: j + 1, resource: toRes(r) }))],
     }),
   );
   return { pipeline, bindGroups };
@@ -138,6 +136,17 @@ export async function createSimKernels(ctx: KernelBuildContext): Promise<Record<
     f(particleBuffers(b, 1), particleBuffers(b, 0)),
   ];
   const AFFINE = ctx.cfg.affineStrength > 0 ? 1 : 0;
+  // Omit the unused affine storage buffer when affineStrength is 0 so g2p fits within the
+  // 10-storage-buffer-per-stage cap exposed by SwiftShader and some mobile/integrated GPUs.
+  const g2pSource = AFFINE
+    ? g2pWGSL
+    : g2pWGSL
+        .replace(/^@group\(0\) @binding\(3\) var<storage, read_write> affine: array<vec4f>;\r?\n/m, '')
+        .replace(/\r?\n  if \(AFFINE\) \{\r?\n[\s\S]*?\r?\n  \}/, '')
+        .replace(/@binding\((\d+)\)/g, (_m, n: string) => {
+          const idx = Number(n);
+          return `@binding(${idx > 3 ? idx - 1 : idx})`;
+        });
   const seedSub = seedSubdivisions(ctx.cfg.particlesPerCell);
   const sort = parts((q, o) => [q.pos, q.vel, q.affine, o.pos, o.vel, o.affine, b.sortSlot, b.blockCount, b.blockStart]);
   const ww = ctx.whitewater;
@@ -145,7 +154,14 @@ export async function createSimKernels(ctx: KernelBuildContext): Promise<Record<
   const sandView = ctx.sandTexture.createView();
   const sand = [sandView, ctx.sandSampler];
   // (g2p binds the white water's queue in every globe: only its SHED variant writes it.)
-  const g2pSets = parts((q) => [q.pos, q.vel, q.affine, b.velTmp, b.velOld, b.stats, ...sand, ww.queue, ww.ctrl, b.field, b.sortSlot, b.blockCount]);
+  const g2pSets = parts((q) => [
+    q.pos, q.vel, ...(AFFINE ? [q.affine] : []), b.velTmp, b.velOld, b.stats, ...sand, ww.queue, ww.ctrl, b.field, b.sortSlot, b.blockCount,
+  ]);
+  const g2pConst = (extra?: Record<string, number>): Record<string, number> => ({
+    ...(AFFINE ? { AFFINE } : {}),
+    SORT_BLOCK,
+    ...extra,
+  });
   const defs: KernelDef[] = [
     ['rockBed', `${rockWGSL()}\n${rockBedWGSL}`, 'rockBed', [[b.rockTop, b.sandRest]]],
     ['sandRotate', sandRotateWGSL, 'sandRotate', [[b.sandT, b.sandT2, b.sandSum, b.rockTop, b.rockPrev]]],
@@ -177,10 +193,10 @@ export async function createSimKernels(ctx: KernelBuildContext): Promise<Record<
       [[b.valid, b.velNew]],
     ],
     ['constrain', constrainWGSL, 'constrain', [[b.faceW, b.velNew, b.velTmp]]],
-    ['g2p', g2pWGSL, 'g2p', g2pSets, { AFFINE, SORT_BLOCK }],
-    ['g2pShed', g2pWGSL, 'g2p', g2pSets, { AFFINE, SHED: 1, FOAM_QUEUE, SORT_BLOCK }],
-    ['g2pKeys', g2pWGSL, 'g2p', g2pSets, { AFFINE, KEYS: 1, SORT_BLOCK }],
-    ['g2pShedKeys', g2pWGSL, 'g2p', g2pSets, { AFFINE, SHED: 1, FOAM_QUEUE, KEYS: 1, SORT_BLOCK }],
+    ['g2p', g2pSource, 'g2p', g2pSets, g2pConst()],
+    ['g2pShed', g2pSource, 'g2p', g2pSets, g2pConst({ SHED: 1, FOAM_QUEUE })],
+    ['g2pKeys', g2pSource, 'g2p', g2pSets, g2pConst({ KEYS: 1 })],
+    ['g2pShedKeys', g2pSource, 'g2p', g2pSets, g2pConst({ SHED: 1, FOAM_QUEUE, KEYS: 1 })],
     ['sortScanBlocks', sortWGSL, 'sortScanBlocks', sort, { SORT_BLOCK, AFFINE }],
     ['sortScanGroups', sortWGSL, 'sortScanGroups', sort, { SORT_BLOCK, AFFINE }],
     ['sortScanAdd', sortWGSL, 'sortScanAdd', sort, { SORT_BLOCK, AFFINE }],

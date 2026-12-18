@@ -102,6 +102,12 @@ export class Koi implements Feeder {
     return koiHeading(this.s.yaw, this.s.pitch);
   }
 
+  setVisible(visible: boolean): void {
+    if (this.visible === visible) return;
+    this.visible = visible;
+    this.writePose();
+  }
+
   busy(): boolean {
     return !this.visible || this.s.state === 'escape';
   }

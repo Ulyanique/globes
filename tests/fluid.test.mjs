@@ -528,4 +528,61 @@ describe('fluid frame and creatureKernels helpers', () => {
       assert.equal(u[3], 0);
     });
   });
+
+  it('caps kelp_build/reef_build per-entry storage bindings and skips kelp below 11 storage buffers', async () => {
+    await withVite(async (load) => {
+      const { kelpKernels, reefKernels } = await load('/src/sim/fluid/creatureKernels.ts');
+      const view = () => ({});
+      const baseCtx = (limit) => ({
+        device: { limits: { maxStorageBuffersPerShaderStage: limit } },
+        buffers: { velTmp: {}, field: {} },
+        sandTexture: { createView: view },
+        sandSampler: {},
+        kelp: {
+          paramsBuffer: {},
+          buffers: { pos: {}, vel: {}, side: {}, pred: {}, info: {}, link: {}, chain: {}, aux: {}, aux2: {}, prim: {}, box: {}, cellCount: {}, cellFill: {}, cellRange: {}, refTotal: {}, shadeAcc: {} },
+          primTexture: { createView: view },
+          cellTexture: { createView: view },
+          refTexture: { createView: view },
+          shadeTexture: { createView: view },
+        },
+        reef: {
+          paramsBuffer: {},
+          buffers: { pos: {}, vel: {}, pred: {}, info: {}, rest: {}, tent: {}, look: {}, prim: {}, vert: {}, box: {}, cellCount: {}, cellFill: {}, cellRange: {}, refTotal: {}, shadeAcc: {}, fish: {}, flow: {}, coral: {}, coralInfo: {} },
+          primTexture: { createView: view },
+          cellTexture: { createView: view },
+          refTexture: { createView: view },
+          shadeTexture: { createView: view },
+        },
+      });
+
+      const warnings = [];
+      const origWarn = console.warn;
+      console.warn = (msg) => warnings.push(String(msg));
+      try {
+        assert.deepEqual(kelpKernels(baseCtx(10)), []);
+      } finally {
+        console.warn = origWarn;
+      }
+      assert.ok(warnings.some((w) => w.includes('kelp simulation disabled')));
+
+      const kelpDefs = kelpKernels(baseCtx(11));
+      assert.equal(kelpDefs.length, 7);
+      const kelpBuild = kelpDefs.filter(([name]) => !['kelpPredict', 'kelpStipes', 'kelpBlades'].includes(name));
+      assert.equal(kelpBuild.length, 4);
+      for (const [, , , , , bindings] of kelpBuild) {
+        assert.ok(Array.isArray(bindings));
+        assert.ok(bindings.filter((n) => n >= 1 && n <= 13).length <= 10);
+      }
+
+      const reefDefs = reefKernels(baseCtx(10));
+      assert.equal(reefDefs.length, 7);
+      const reefBuild = reefDefs.filter(([name]) => !['reefPredict', 'reefTentacles'].includes(name));
+      assert.equal(reefBuild.length, 5);
+      for (const [, , , , , bindings] of reefBuild) {
+        assert.ok(Array.isArray(bindings));
+        assert.ok(bindings.filter((n) => (n >= 1 && n <= 11) || n === 13 || n === 18 || n === 19).length <= 10);
+      }
+    });
+  });
 });

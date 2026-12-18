@@ -10,12 +10,16 @@ import reefSimWGSL from '../shaders/reef_sim.wgsl?raw';
 import rtRegionsWGSL from '../shaders/rt_regions.wgsl?raw';
 import type { KernelBuildContext, Resource } from './kernels';
 
-export type KernelDef = [string, string, string, Resource[][], Record<string, number>?];
+export type KernelDef = [string, string, string, Resource[][], (Record<string, number> | undefined)?, number[]?];
 
-/** The kelp's kernels (none without a forest). */
+/** The kelp's kernels (none without a forest or when the device caps compute storage buffers below 11). */
 export function kelpKernels(ctx: KernelBuildContext): KernelDef[] {
   const k = ctx.kelp;
   if (!k) return [];
+  if (ctx.device.limits.maxStorageBuffersPerShaderStage < 11) {
+    console.warn('[globes] kelp simulation disabled: device exposes fewer than 11 compute storage buffers');
+    return [];
+  }
   const b = ctx.buffers;
   const kb = k.buffers;
   const sim: Resource[] = [kb.pos, kb.vel, kb.side, kb.pred, kb.info, kb.link, kb.chain, kb.aux, kb.aux2, k.paramsBuffer, b.velTmp, b.field, ctx.sandTexture.createView(), ctx.sandSampler];
@@ -29,10 +33,10 @@ export function kelpKernels(ctx: KernelBuildContext): KernelDef[] {
     ['kelpPredict', simWGSL, 'kelpPredict', [sim]],
     ['kelpStipes', simWGSL, 'kelpStipes', [sim]],
     ['kelpBlades', simWGSL, 'kelpBlades', [sim]],
-    ['kelpPrims', buildWGSL, 'kelpPrims', [build]],
-    ['kelpAlloc', buildWGSL, 'kelpAlloc', [build]],
-    ['kelpFill', buildWGSL, 'kelpFill', [build]],
-    ['kelpShade', buildWGSL, 'kelpShade', [build]],
+    ['kelpPrims', buildWGSL, 'kelpPrims', [build], undefined, [0, 1, 3, 4, 5, 6, 7, 8, 9, 13, 14, 15]],
+    ['kelpAlloc', buildWGSL, 'kelpAlloc', [build], undefined, [9, 10, 11, 12, 16]],
+    ['kelpFill', buildWGSL, 'kelpFill', [build], undefined, [0, 7, 8, 10, 11, 14, 17]],
+    ['kelpShade', buildWGSL, 'kelpShade', [build], undefined, [0, 13, 18]],
   ];
 }
 
@@ -52,11 +56,11 @@ export function reefKernels(ctx: KernelBuildContext): KernelDef[] {
   return [
     ['reefPredict', simWGSL, 'reefPredict', [sim]],
     ['reefTentacles', simWGSL, 'reefTentacles', [sim]],
-    ['reefVerts', buildWGSL, 'reefVerts', [build]],
-    ['reefPrims', buildWGSL, 'reefPrims', [build]],
-    ['reefAlloc', buildWGSL, 'reefAlloc', [build]],
-    ['reefFill', buildWGSL, 'reefFill', [build]],
-    ['reefShade', buildWGSL, 'reefShade', [build]],
+    ['reefVerts', buildWGSL, 'reefVerts', [build], undefined, [0, 5, 11, 12, 13]],
+    ['reefPrims', buildWGSL, 'reefPrims', [build], undefined, [0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 14, 18, 19]],
+    ['reefAlloc', buildWGSL, 'reefAlloc', [build], undefined, [7, 8, 9, 10, 15]],
+    ['reefFill', buildWGSL, 'reefFill', [build], undefined, [0, 4, 6, 8, 9, 12, 16]],
+    ['reefShade', buildWGSL, 'reefShade', [build], undefined, [0, 11, 17]],
   ];
 }
 

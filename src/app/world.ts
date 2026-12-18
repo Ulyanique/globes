@@ -72,7 +72,8 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
   const cfg = applyUrlOverrides(LITE ? { ...simConfig, gridRes: 48 } : simConfig);
   const R = o.globe.innerRadius;
   const fill = (g: GlobeEntry) => fillFor(cfg, R, g.water);
-  const sim = new FluidSim(device, { ...cfg, fillFraction: fill(o.start) }, R, o.globe.outerRadius, o.light);
+  const light = { ...o.light, causticRays: Math.max(16, Math.round(positiveParam(params.get('caustics'), o.light.causticRays))) };
+  const sim = new FluidSim(device, { ...cfg, fillFraction: fill(o.start) }, R, o.globe.outerRadius, light);
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 100);
   const controller = new GlobeController(renderer.domElement, camera, o.globe);
   const koiEnv = (): KoiEnv => ({
@@ -134,14 +135,16 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
   scene.add(globe.mesh);
   // Before the first frame, behind the splash: the water settles, and meanwhile every globe's
   // pipelines are built (and the software tracers' where the device traces in hardware).
-  await Promise.all([sim.settle(), globe.precompile(renderer, camera, scene).catch((err: unknown) => console.warn('[globes] precompile:', err))]);
+  const settleRaw = params.has('settle') ? Number(params.get('settle')) : NaN;
+  const settleSeconds = Number.isFinite(settleRaw) && settleRaw >= 0 ? settleRaw : undefined;
+  await Promise.all([sim.settle(settleSeconds), globe.precompile(renderer, camera, scene).catch((err: unknown) => console.warn('[globes] precompile:', err))]);
 
   // What lives in the globe (the koi, or the kelp forest) and what its water does when left
   // alone. Another globe comes in with its own water, level and still (the switch happens out
   // of sight): none of the last one's swirl or slosh carries over.
   let shown = o.start;
   const setScene = (g: GlobeEntry): void => {
-    koi.visible = g.koi;
+    koi.setVisible(g.koi);
     const kelpOn = !!g.kelp;
     if (kelpOn && !kelp.active) kelp.reset();
     kelp.active = kelpOn;

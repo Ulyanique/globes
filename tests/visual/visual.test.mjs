@@ -146,54 +146,133 @@ describe('visual browser checks (@sparticuz/chromium)', { skip: !hasDist && 'dis
     await normalCtx.close();
   });
 
-  it('exercises real WebGPU via SwiftShader and handles adapter limit gracefully', async () => {
-    const context = await browser.newContext({ viewport: { width: 800, height: 450 } });
+  it('renders live WebGPU via SwiftShader offscreen readback (or native swapchain on >= 11 storage buffers)', async () => {
+    const context = await browser.newContext({ viewport: { width: 320, height: 180 } });
     const page = await context.newPage();
     const pageErrors = [];
+    const consoleErrors = [];
+    const consoleWarnings = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+      else if (msg.type() === 'warning') consoleWarnings.push(msg.text());
+    });
 
-    await page.goto(`${server.url}/?globe=water&res=24&iters=8&aa=1`, { waitUntil: 'domcontentloaded' });
+    // @sparticuz/chromium 158 crashes on WebGPU canvas swapchain presentation ("A valid external Instance
+    // reference no longer exists.") even for a blank clear pass, while offscreen GPUTexture rendering works.
+    // Redirect only when the device exposes < 11 storage buffers (SwiftShader), leaving hardware GPUs direct.
+    await page.addInitScript(() => {
+      const state = { shimmed: false, device: null, format: 'rgba8unorm', tex: null, w: 0, h: 0, calls: 0, captured: false };
+      const origCfg = GPUCanvasContext.prototype.configure;
+      const origUncfg = GPUCanvasContext.prototype.unconfigure;
+      GPUCanvasContext.prototype.configure = function (cfg) {
+        if (cfg.device.limits.maxStorageBuffersPerShaderStage >= 11) {
+          return origCfg.call(this, cfg);
+        }
+        state.shimmed = true;
+        state.device = cfg.device;
+        state.format = cfg.format;
+        this.getConfiguration = () => cfg;
+        this.getCurrentTexture = () => {
+          const w = Math.max(1, this.canvas.width);
+          const h = Math.max(1, this.canvas.height);
+          if (!state.tex || state.w !== w || state.h !== h) {
+            state.tex?.destroy();
+            state.w = w;
+            state.h = h;
+            state.tex = state.device.createTexture({
+              size: [w, h],
+              format: state.format,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING,
+            });
+          }
+          state.calls++;
+          if (state.calls === 2 && !state.captured) {
+            state.captured = true;
+            setTimeout(async () => {
+              try {
+                const bpr = Math.ceil((w * 4) / 256) * 256;
+                const buf = state.device.createBuffer({ size: bpr * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+                const enc = state.device.createCommandEncoder();
+                enc.copyTextureToBuffer({ texture: state.tex }, { buffer: buf, bytesPerRow: bpr }, { width: w, height: h });
+                state.device.queue.submit([enc.finish()]);
+                await buf.mapAsync(GPUMapMode.READ);
+                const raw = new Uint8Array(buf.getMappedRange());
+                const out = new Uint8ClampedArray(w * h * 4);
+                const isBGRA = state.format.startsWith('bgra');
+                let minLum = 255;
+                let maxLum = 0;
+                for (let y = 0; y < h; y++) {
+                  const srcOff = y * bpr;
+                  const dstOff = y * w * 4;
+                  for (let x = 0; x < w * 4; x += 4) {
+                    const r = raw[srcOff + x + (isBGRA ? 2 : 0)];
+                    const g = raw[srcOff + x + 1];
+                    const b = raw[srcOff + x + (isBGRA ? 0 : 2)];
+                    out[dstOff + x] = r;
+                    out[dstOff + x + 1] = g;
+                    out[dstOff + x + 2] = b;
+                    out[dstOff + x + 3] = 255;
+                    const lum = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
+                    if (lum < minLum) minLum = lum;
+                    if (lum > maxLum) maxLum = lum;
+                  }
+                }
+                buf.unmap();
+                buf.destroy();
+                const c2 = document.createElement('canvas');
+                c2.width = w;
+                c2.height = h;
+                c2.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
+                window.__globesCapture = { w, h, minLum, maxLum, dataUrl: c2.toDataURL('image/png') };
+              } catch (err) {
+                window.__globesCapture = { error: err instanceof Error ? err.message : String(err) };
+              }
+            }, 0);
+          }
+          return state.tex;
+        };
+      };
+      GPUCanvasContext.prototype.unconfigure = function () {
+        if (!state.shimmed) return origUncfg.call(this);
+      };
+      const origRAF = window.requestAnimationFrame;
+      window.requestAnimationFrame = (cb) => (state.captured ? 0 : origRAF.call(window, cb));
+    });
+
+    await page.goto(`${server.url}/?globe=water&res=16&iters=4&aa=1&settle=0&caustics=32&manual=1`, { waitUntil: 'domcontentloaded' });
     const adapterStats = await page.evaluate(async () => {
       if (!navigator.gpu) return null;
       const adapter = await navigator.gpu.requestAdapter();
       if (!adapter) return null;
       return {
-        vendor: adapter.info?.vendor ?? '',
-        architecture: adapter.info?.architecture ?? '',
         maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage,
+        maxSampledTexturesPerShaderStage: adapter.limits.maxSampledTexturesPerShaderStage,
       };
     });
 
     assert.ok(adapterStats, 'Expected navigator.gpu adapter under @sparticuz/chromium');
-    assert.equal(pageErrors.length, 0);
-
-    // Wait for either the live canvas (GPUs with >= 11 storage buffers) or graceful error splash (SwiftShader: 10).
-    await page.waitForFunction(
-      () => {
-        const splash = document.querySelector('.splash');
-        return !splash || splash.classList.contains('is-done') || splash.classList.contains('is-error');
-      },
-      { timeout: 60000 },
-    );
-    await page.waitForTimeout(400);
-
-    const outcome = await page.evaluate(() => ({
-      splashClass: document.querySelector('.splash')?.className ?? 'removed',
-      splashText: document.querySelector('.splash')?.textContent?.trim() ?? '',
-      canvas: (() => {
-        const c = document.querySelector('canvas');
-        return c ? { w: c.width, h: c.height } : null;
-      })(),
-    }));
+    assert.deepEqual(pageErrors, []);
 
     if (adapterStats.maxStorageBuffersPerShaderStage < 11) {
-      assert.ok(outcome.splashClass.includes('is-error'));
-      assert.match(outcome.splashText, /storage buffers/i);
-      await page.screenshot({ path: path.join(outDir, 'webgpu-swiftshader-limit.png') });
+      // Wait via interval polling because the shim pauses requestAnimationFrame after frame 2.
+      await page.waitForFunction(() => Boolean(window.__globesCapture), undefined, { polling: 500, timeout: 120000 });
+      const cap = await page.evaluate(() => window.__globesCapture);
+      assert.equal(cap.error, undefined, cap.error);
+      assert.equal(cap.w, 320);
+      assert.equal(cap.h, 180);
+      assert.ok(cap.maxLum - cap.minLum > 15, `expected non-uniform WebGPU output, got lum ${cap.minLum}..${cap.maxLum}`);
+      fs.writeFileSync(path.join(outDir, 'webgpu-live.png'), Buffer.from(cap.dataUrl.split(',')[1], 'base64'));
+      assert.ok(consoleWarnings.some((w) => w.includes('kelp simulation disabled')));
+      assert.deepEqual(consoleErrors, []);
     } else {
-      assert.ok(outcome.splashClass === 'removed' || outcome.splashClass.includes('is-done'));
-      assert.ok(outcome.canvas && outcome.canvas.w > 0 && outcome.canvas.h > 0);
+      await page.waitForFunction(
+        () => document.querySelector('.ui')?.dataset?.mode === 'gallery',
+        undefined,
+        { timeout: 60000 },
+      );
       await page.screenshot({ path: path.join(outDir, 'webgpu-live.png') });
+      assert.deepEqual(consoleErrors, []);
     }
 
     assert.deepEqual(pageErrors, []);

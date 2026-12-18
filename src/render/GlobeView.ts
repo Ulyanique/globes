@@ -26,7 +26,6 @@ import { buildGlobeTextureBindings } from './globeTextures';
  *  glass bends what surrounds it. */
 export const envGlow = uniform(new THREE.Vector3(0, -0.12, -1).normalize());
 
-
 /** Which globe shader is drawn: the plain one (and the koi's pass), the kelp globe's, the reef's,
  *  the sea foam globe's. */
 export type GlobeVariant = 'plain' | 'kelp' | 'reef' | 'foam';
@@ -211,7 +210,8 @@ export class GlobeView {
    *  hardware, every pass's software twin (only then may the renderer switch to them). */
   async precompile(renderer: THREE.WebGPURenderer, camera: THREE.Camera, scene: THREE.Scene): Promise<void> {
     const t = this.tracers;
-    const jobs = [this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, this.foamMesh].map((mesh): [THREE.Mesh, THREE.Material] => [mesh, mesh.material as THREE.Material]);
+    const maxTex = (renderer.backend as { device?: GPUDevice }).device?.limits.maxSampledTexturesPerShaderStage ?? Infinity;
+    const jobs = [this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, ...(maxTex >= 17 ? [this.foamMesh] : [])].map((mesh): [THREE.Mesh, THREE.Material] => [mesh, mesh.material as THREE.Material]);
     t?.meshes.forEach((mesh, i) => jobs.push([mesh, t.software[i]]));
     for (const [mesh, material] of jobs) {
       const shown = mesh.visible;
