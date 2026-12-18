@@ -76,6 +76,23 @@ describe('AppShell', () => {
     });
   });
 
+  it('falls back from unsupported startup globes and blocks unavailable selections', async () => {
+    const { stage } = installDomStubs();
+    await withVite(async (load) => {
+      const { AppShell } = await load('/src/app/AppShell.ts');
+      const shell = new AppShell(stage, null, 2);
+      const shown = [];
+      const unsupported = (globe) => globe.id === 'kelp' ? 'Kelp needs more GPU storage buffers.' : null;
+      shell.attach({ crossing: 10, zoomTo() {}, placeAt() {} }, (globe) => shown.push(globe.id), null, unsupported);
+      assert.equal(shell.ui.activeIndex, 0);
+      assert.deepEqual(shown, ['water']);
+      shell.ui.setMode('gallery');
+      shell.select(2);
+      assert.equal(shell.ui.activeIndex, 0, 'unsupported selections should not change the active globe');
+      shell.dispose();
+    });
+  });
+
   it('queues reversals, multi-step keyboard presses, and cancellations cleanly', async () => {
     const { stage, stageListeners, winListeners } = installDomStubs();
     await withVite(async (load) => {

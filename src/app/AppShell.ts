@@ -1,8 +1,4 @@
-// The app's flow. The globe stands in the middle of the stage, whatever its shape, with a pair
-// of arrows under it: switching globes slides it out one side and back in from the other (the
-// water feels every push). "Add to desktop" hands the globe to the desktop and closes this
-// window. Throughout, the pointer stirs the water around the globe (its specks drift in the
-// wake).
+// The app's flow: a globe gallery, desktop handoff, and pointer-driven water interaction.
 
 import type { GlobeController } from '../interaction/GlobeController';
 import type { Specks } from '../ocean/Specks';
@@ -37,6 +33,7 @@ export class AppShell {
   /** Puts what lives in a globe into the world (the koi, the kelp and its sea, its water). */
   private setScene: ((g: GlobeEntry) => void) | null = null;
   private specks: Specks | null = null;
+  private unsupported: (g: GlobeEntry) => string | null = () => null;
   private readonly cursor: Cursor | null;
   /** An action asked for while the globe was moving: it runs when the move ends. */
   private pending: (() => void) | null = null;
@@ -58,7 +55,6 @@ export class AppShell {
       : null;
     window.addEventListener('keydown', this.onKey);
     stage.addEventListener('pointerdown', this.onStageDown);
-    // The pointer stirs the water as it passes over the stage.
     stage.addEventListener('pointermove', this.onStageMove);
     stage.addEventListener('pointerleave', this.onStageLeave);
   }
@@ -85,11 +81,17 @@ export class AppShell {
     return i >= 0 ? i : 0;
   }
 
-  /** The world is ready (before the first frame; it already shows the first globe). */
-  attach(controller: GlobeController, setScene: (g: GlobeEntry) => void, specks: Specks | null): void {
+  attach(controller: GlobeController, setScene: (g: GlobeEntry) => void, specks: Specks | null, unsupported: (g: GlobeEntry) => string | null = () => null): void {
     this.controller = controller;
     this.setScene = setScene;
     this.specks = specks;
+    this.unsupported = unsupported;
+    const reason = unsupported(GLOBES[this.index]);
+    if (reason) {
+      this.index = GLOBES.findIndex((g) => !unsupported(g));
+      this.ui.show(this.index);
+      this.ui.toast(reason, 6000);
+    }
     controller.zoomTo(START_ZOOM, true);
     // Out of sight on the right; it slides in when the interface appears (sharing the way with
     // the camera, like a switch).
@@ -125,6 +127,8 @@ export class AppShell {
   select(i: number): void {
     const c = this.controller;
     if (!c || i < 0 || i >= GLOBES.length || this.ui.mode !== 'gallery') return;
+    const unavailable = this.unsupported(GLOBES[i]);
+    if (unavailable) return this.ui.toast(unavailable, 5000);
     if (c.moving) {
       if (i === this.movingTo) {
         this.queued = null;

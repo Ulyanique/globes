@@ -120,4 +120,43 @@ describe('createDevice', () => {
       assert.equal(reloaded, 1);
     });
   });
+
+  it('expires stale recovery attempts and ignores intentionally destroyed devices', async () => {
+    const dispatched = [];
+    let reloads = 0;
+    let stored = JSON.stringify([Date.now() - 120_000]);
+    let resolveLost;
+    globalThis.location = { search: '?rt=0', reload: () => reloads++ };
+    globalThis.sessionStorage = { getItem: () => stored, setItem: (_key, value) => (stored = value) };
+    globalThis.window = { dispatchEvent: (event) => dispatched.push(event) };
+    globalThis.setTimeout = (fn, ms, ...args) => ms === 500 ? (fn(...args), 0) : saved.setTimeout(fn, ms, ...args);
+    const adapter = {
+      features: new Set(),
+      limits: {
+        maxTextureDimension2D: 8192, maxBufferSize: 256, maxStorageBufferBindingSize: 256,
+        maxStorageBuffersPerShaderStage: 8, maxSampledTexturesPerShaderStage: 16,
+        maxComputeWorkgroupsPerDimension: 65535, maxComputeInvocationsPerWorkgroup: 256,
+        maxComputeWorkgroupStorageSize: 16384,
+      },
+      requestDevice: async () => ({ features: new Set(), lost: new Promise((resolve) => (resolveLost = resolve)) }),
+    };
+    setNavigator({ gpu: { requestAdapter: async () => adapter } });
+
+    await withVite(async (load) => {
+      const { createDevice } = await load('/src/gpu/device.ts');
+      await createDevice();
+      resolveLost({ reason: 'unknown', message: 'reset' });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(dispatched.length, 1);
+      assert.equal(dispatched[0].detail.retrying, true);
+      assert.equal(JSON.parse(stored).length, 1);
+      assert.equal(reloads, 1);
+
+      await createDevice();
+      resolveLost({ reason: 'destroyed', message: 'normal shutdown' });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(dispatched.length, 1);
+      assert.equal(reloads, 1);
+    });
+  });
 });

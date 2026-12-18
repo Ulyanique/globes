@@ -27,7 +27,9 @@ async function startApp(stage: HTMLElement, params: URLSearchParams, host: Deskt
   if (import.meta.env.DEV) Object.assign(window, { __globes: { shell } });
   try {
     const world = await createWorld(stage, params, { start: GLOBES[start], alpha: false, light: lightConfig, globe: globeConfig, desk: null });
-    shell.attach(world.controller, world.setScene, world.specks);
+    shell.attach(world.controller, world.setScene, world.specks, world.unsupported);
+    // Test framing: offscreen readback should show the glass, not only the ocean backdrop.
+    if (params.get('center') === '1') world.controller.placeAt(0, 0);
     // A right-click on the koi's or the reef's globe drops in a flake of food.
     world.renderer.domElement.addEventListener('pointerdown', (e) => {
       if (e.button === 2) world.spawnFood(e.clientX, e.clientY);

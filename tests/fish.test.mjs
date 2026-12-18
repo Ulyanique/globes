@@ -3,6 +3,39 @@ import { describe, it } from 'node:test';
 import { withVite } from './helpers.mjs';
 
 describe('shared math and fish helpers', () => {
+  it('flushes the koi visibility bit immediately when a scene hides or shows it', async () => {
+    const saved = globalThis.GPUTextureUsage;
+    globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 8 };
+    try {
+      await withVite(async (load) => {
+        const [{ Koi }, { fishConfig, globeConfig }, { KOI_TEXEL }] = await Promise.all([
+          load('/src/fish/Koi.ts'), load('/src/config.ts'), load('/src/fish/koiWGSL.ts'),
+        ]);
+        const writes = [];
+        const device = {
+          createTexture: () => ({}),
+          queue: { writeTexture: (_dst, data) => writes.push(new Float32Array(data)) },
+        };
+        const fish = new Koi(device, fishConfig, {
+          radius: globeConfig.innerRadius, level: 0.2, sandLevel: -0.8, gravity: [0, -24, 0], iso: 0.5,
+        });
+        const visibleBit = 4 * KOI_TEXEL.misc + 1;
+        assert.equal(writes.length, 1);
+        assert.equal(writes[0][visibleBit], 1);
+        fish.setVisible(false);
+        assert.equal(writes.length, 2);
+        assert.equal(writes[1][visibleBit], 0);
+        fish.setVisible(false);
+        assert.equal(writes.length, 2, 'unchanged visibility should not upload again');
+        fish.setVisible(true);
+        assert.equal(writes.length, 3);
+        assert.equal(writes[2][visibleBit], 1);
+      });
+    } finally {
+      if (saved === undefined) delete globalThis.GPUTextureUsage;
+      else globalThis.GPUTextureUsage = saved;
+    }
+  });
   it('mulberry32 is deterministic and stays in [0, 1)', async () => {
     await withVite(async (load) => {
       const { mulberry32 } = await load('/src/math/random.ts');

@@ -2,6 +2,7 @@
 
 import * as THREE from 'three/webgpu';
 import { GLOBES, type GlobeEntry } from './catalog';
+import { unavailableGlobe } from './capabilities';
 import { fillFor, positiveParam, reefFlow, refractedFoodPoint } from './bootstrap';
 import {
   applyUrlOverrides,
@@ -74,6 +75,11 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
   const fill = (g: GlobeEntry) => fillFor(cfg, R, g.water);
   const light = { ...o.light, causticRays: Math.max(16, Math.round(positiveParam(params.get('caustics'), o.light.causticRays))) };
   const sim = new FluidSim(device, { ...cfg, fillFraction: fill(o.start) }, R, o.globe.outerRadius, light);
+  const unsupported = (g: GlobeEntry): string | null => unavailableGlobe(
+    g,
+    device.limits.maxStorageBuffersPerShaderStage,
+    device.limits.maxSampledTexturesPerShaderStage,
+  );
   const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 100);
   const controller = new GlobeController(renderer.domElement, camera, o.globe);
   const koiEnv = (): KoiEnv => ({
@@ -137,13 +143,15 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
   // pipelines are built (and the software tracers' where the device traces in hardware).
   const settleRaw = params.has('settle') ? Number(params.get('settle')) : NaN;
   const settleSeconds = Number.isFinite(settleRaw) && settleRaw >= 0 ? settleRaw : undefined;
-  await Promise.all([sim.settle(settleSeconds), globe.precompile(renderer, camera, scene).catch((err: unknown) => console.warn('[globes] precompile:', err))]);
+  // ?precompile=visible is a smoke-test shortcut; normal launches compile every globe to avoid switch stalls.
+  await Promise.all([sim.settle(settleSeconds), globe.precompile(renderer, camera, scene, params.get('precompile') === 'visible').catch((err: unknown) => console.warn('[globes] precompile:', err))]);
 
   // What lives in the globe (the koi, or the kelp forest) and what its water does when left
   // alone. Another globe comes in with its own water, level and still (the switch happens out
   // of sight): none of the last one's swirl or slosh carries over.
   let shown = o.start;
-  const setScene = (g: GlobeEntry): void => {
+  const setScene = (requested: GlobeEntry): void => {
+    const g = unsupported(requested) ? GLOBES[0] : requested;
     koi.setVisible(g.koi);
     const kelpOn = !!g.kelp;
     if (kelpOn && !kelp.active) kelp.reset();
@@ -221,7 +229,7 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
     return pt ? food.spawn(pt, feeders().length) : false;
   };
 
-  return { device, renderer, camera, scene, cfg, sim, controller, koi, kelp, reef, clowns, food, idle, globe, globeRadius: o.globe.outerRadius, ocean, specks, setScene, advance, spawnFood };
+  return { device, renderer, camera, scene, cfg, sim, controller, koi, kelp, reef, clowns, food, idle, globe, globeRadius: o.globe.outerRadius, ocean, specks, setScene, advance, spawnFood, unsupported };
 }
 
 export type World = Awaited<ReturnType<typeof createWorld>>;

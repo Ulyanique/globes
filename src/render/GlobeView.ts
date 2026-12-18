@@ -192,8 +192,7 @@ export class GlobeView {
     t.meshes.forEach((mesh, i) => (mesh.material = hardware ? t.hardware[i] : t.software[i]));
   }
 
-  /** Draws the kelp globe (its passes), the reef globe (its passes), the sea foam globe (its pass)
-   *  or the others (the plain pass, and the koi's). */
+  /** Draws kelp, reef, foam, or the plain globe and koi passes. */
   setVariant(v: GlobeVariant): void {
     this.foamMesh.visible = v === 'foam';
     this.kelpMesh.visible = v === 'kelp';
@@ -205,14 +204,14 @@ export class GlobeView {
     this.koiMesh.visible = v === 'plain';
   }
 
-  /** Builds pipelines ahead of time (their shaders are large), so no switch stalls: every
-   *  globe's (the app opens on whichever was shown last), and where the device traces in
-   *  hardware, every pass's software twin (only then may the renderer switch to them). */
-  async precompile(renderer: THREE.WebGPURenderer, camera: THREE.Camera, scene: THREE.Scene): Promise<void> {
+  /** Builds pipelines ahead of time to avoid switch stalls; tests may build only visible passes. */
+  async precompile(renderer: THREE.WebGPURenderer, camera: THREE.Camera, scene: THREE.Scene, visibleOnly = false): Promise<void> {
     const t = this.tracers;
     const maxTex = (renderer.backend as { device?: GPUDevice }).device?.limits.maxSampledTexturesPerShaderStage ?? Infinity;
-    const jobs = [this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, ...(maxTex >= 17 ? [this.foamMesh] : [])].map((mesh): [THREE.Mesh, THREE.Material] => [mesh, mesh.material as THREE.Material]);
-    t?.meshes.forEach((mesh, i) => jobs.push([mesh, t.software[i]]));
+    const jobs = [this.mainMesh, this.koiMesh, this.kelpMesh, this.kelpAAMesh, this.reefMesh, this.reefAAMesh, ...(maxTex >= 17 ? [this.foamMesh] : [])]
+      .filter((mesh) => !visibleOnly || mesh.visible)
+      .map((mesh): [THREE.Mesh, THREE.Material] => [mesh, mesh.material as THREE.Material]);
+    t?.meshes.forEach((mesh, i) => { if (!visibleOnly || mesh.visible) jobs.push([mesh, t.software[i]]); });
     for (const [mesh, material] of jobs) {
       const shown = mesh.visible;
       const drawn = mesh.material;
