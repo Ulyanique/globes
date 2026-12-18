@@ -180,7 +180,8 @@ Resting roughness after a hard shake: 0.002-0.004 voxel (0.010-0.013 without); s
 unchanged.
 
 Start-up: 2.5 s of heavily damped settling before the first frame, so the surface starts
-mirror-still (meanwhile, behind the splash, every globe's pipelines are built: `src/app/world.ts`).
+mirror-still. The opening globe's pipelines are compiled before the first frame; the remaining
+gallery is warmed in idle time after it appears (`src/app/world.ts`, `GlobeView.precompile`).
 
 **Seeding** (seed.wgsl). Each globe's water is worked out once at start-up
 (`FluidSim.seedPlan`, by its fill and whether the reef's rock is in it): per column of the
@@ -850,14 +851,10 @@ current.
 - Indirect dispatch (`dispatchWorkgroupsIndirect`) proved slow in Dawn here: dispatch for the
   capacity and let the threads past the live count return at once.
 - Never answer a slow frame with more substeps (see Real time above).
-- Nothing heavy on the main thread once frames are running: what can be planned is done
-  behind the splash. Each globe's seed (above); every globe's pipelines (each `compileAsync`'s
-  synchronous part is ~30-40 ms; run after the first frame, they stuttered the entrance, and a
-  switch to a globe not yet built stalled until it was); and the first frame itself (the splash
-  lifts once the GPU has finished it: the pipelines first used there, the backdrop's and the
-  specks', are built as it runs, which held up the next frames by 33-50 ms with no JavaScript
-  running). Measured 2026-10-20 (1712x963): every frame of a switch's swap on time; start-up
-  ~0.9 s longer.
+- The opening scene's pipelines are built before the first frame; the remaining gallery pipelines
+  are warmed sequentially during idle time after the splash lifts. This keeps the opening path
+  short without dropping gallery coverage. A switch can still compile a not-yet-warmed variant
+  on demand; warm-up is scheduled with an idle callback (or a short timer fallback).
 
 ## The app (src/app)
 

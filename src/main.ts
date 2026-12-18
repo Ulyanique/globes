@@ -36,7 +36,10 @@ async function startApp(stage: HTMLElement, params: URLSearchParams, host: Deskt
     });
     runWorld(world, params, {
       beforeRender: () => shell.frame(),
-      firstFrame: () => shell.start(),
+      firstFrame: () => {
+        shell.start();
+        world.warmPipelines();
+      },
     });
   } catch (err) {
     console.error(err);

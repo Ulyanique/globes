@@ -222,7 +222,7 @@ export class GlobeView {
       mesh.material = drawn;
       await done;
     }
-    if (t) this.sim.rt!.canSwitch = true;
+    if (t && !visibleOnly) this.sim.rt!.canSwitch = true;
   }
 
   /** On the desktop: where the desktop is (see globes_bg). */

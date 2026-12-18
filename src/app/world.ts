@@ -141,12 +141,17 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
   const initial = unsupported(o.start) ? GLOBES[0] : o.start;
   globe.setVariant(initial.kelp ? 'kelp' : initial.reef ? 'reef' : initial.foam ? 'foam' : 'plain');
   scene.add(globe.mesh);
-  // Before the first frame, behind the splash: the water settles, and meanwhile every globe's
-  // pipelines are built (and the software tracers' where the device traces in hardware).
+  // Before the first frame, settle the water and compile the opening scene; warm the gallery later.
   const settleRaw = params.has('settle') ? Number(params.get('settle')) : NaN;
   const settleSeconds = Number.isFinite(settleRaw) && settleRaw >= 0 ? settleRaw : undefined;
   // ?precompile=visible is a smoke-test shortcut; normal launches compile every globe to avoid switch stalls.
-  await Promise.all([sim.settle(settleSeconds), globe.precompile(renderer, camera, scene, params.get('precompile') === 'visible').catch((err: unknown) => console.warn('[globes] precompile:', err))]);
+  await Promise.all([sim.settle(settleSeconds), globe.precompile(renderer, camera, scene, true).catch((err: unknown) => console.warn('[globes] initial precompile:', err))]);
+  const warmPipelines = (): void => {
+    if (params.get('precompile') === 'visible') return;
+    const warm = (): void => { void globe.precompile(renderer, camera, scene).catch((err: unknown) => console.warn('[globes] background precompile:', err)); };
+    if (window.requestIdleCallback) window.requestIdleCallback(warm, { timeout: 1200 });
+    else window.setTimeout(warm, 100);
+  };
 
   // What lives in the globe (the koi, or the kelp forest) and what its water does when left
   // alone. Another globe comes in with its own water, level and still (the switch happens out
@@ -231,7 +236,7 @@ export async function createWorld(stage: HTMLElement, params: URLSearchParams, o
     return pt ? food.spawn(pt, feeders().length) : false;
   };
 
-  return { device, renderer, camera, scene, cfg, sim, controller, koi, kelp, reef, clowns, food, idle, globe, globeRadius: o.globe.outerRadius, ocean, specks, setScene, advance, spawnFood, unsupported };
+  return { device, renderer, camera, scene, cfg, sim, controller, koi, kelp, reef, clowns, food, idle, globe, globeRadius: o.globe.outerRadius, ocean, specks, setScene, advance, spawnFood, unsupported, warmPipelines };
 }
 
 export type World = Awaited<ReturnType<typeof createWorld>>;
